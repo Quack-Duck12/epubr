@@ -1,0 +1,11 @@
+/main
+/main.exe
+epubr.exe
+
+/obj
+# Windows release/package output
+/dist/
+
+# lexbor is compiled on the first build
+/lib/*/liblexbor.a
+/lib/*/libsqlite3.a
