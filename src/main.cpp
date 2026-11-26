@@ -549,6 +549,10 @@ int main(int argc, char** argv) {
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
     InitWindow(900, 1000, "epubr");
+#ifdef _WIN32
+    Image appIcon = LoadImage("assets/app_icon.png");
+    if (appIcon.data) { SetWindowIcon(appIcon); UnloadImage(appIcon); }
+#endif
     SetExitKey(KEY_NULL);
     SetWindowMinSize(320, 240);
 

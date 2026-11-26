@@ -4,6 +4,7 @@
 TARGET_BASE := epubr
 CC  := gcc
 CXX := g++
+WINDRES ?= windres
 SRC_DIR := src
 OBJ_BASE_DIR := obj
 
@@ -112,6 +113,12 @@ C_OBJECTS   := $(patsubst $(SRC_DIR)/%.c,$(OBJ_DIR)/%.o,$(C_SOURCES))
 CPP_OBJECTS := $(patsubst $(SRC_DIR)/%.cpp,$(OBJ_DIR)/%.o,$(CPP_SOURCES))
 OBJECTS := $(C_OBJECTS) $(CPP_OBJECTS)
 
+# Embed the Windows icon in the executable for Windows Explorer.
+ifeq ($(PLATFORM),Windows)
+    RESOURCE_OBJECT := $(OBJ_DIR)/epubr_icon.o
+    OBJECTS += $(RESOURCE_OBJECT)
+endif
+
 # Use C++ linker if any C++ files exist
 ifeq ($(strip $(CPP_SOURCES)),)
     LINKER := $(CC)
@@ -179,6 +186,12 @@ $(OBJ_DIR)/%.o: $(SRC_DIR)/%.c | $(OBJ_DIR)
 $(OBJ_DIR)/%.o: $(SRC_DIR)/%.cpp | $(OBJ_DIR)
 	@echo Compiling C++ $< ...
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c "$<" -o "$@"
+
+ifeq ($(PLATFORM),Windows)
+$(RESOURCE_OBJECT): assets/epubr_icon.rc assets/epubr.ico | $(OBJ_DIR)
+	@echo Embedding application icon...
+	$(WINDRES) -i assets/epubr_icon.rc -o "$@"
+endif
 
 $(OBJ_DIR):
 	@$(MKDIR_CMD)
