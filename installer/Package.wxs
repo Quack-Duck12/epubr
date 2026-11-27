@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="epubr"
+      Manufacturer="epubr"
+      Version="1.0.0"
+      UpgradeCode="a9d5f9e3-0b1d-49aa-80d2-d0de245d20b4"
+      Scope="perMachine"
+      InstallerVersion="500"
+      Compressed="yes"
+      Description="A minimal EPUB reader">
+
+    <SummaryInformation
+        Manufacturer="epubr"
+        Description="epubr EPUB reader for Windows" />
+
+    <MajorUpgrade
+        Schedule="afterInstallInitialize"
+        DowngradeErrorMessage="A newer version of epubr is already installed." />
+
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="EpubrIcon" SourceFile="..\assets\epubr.ico" />
+    <Property Id="ARPPRODUCTICON" Value="EpubrIcon" />
+    <Property Id="INSTALLDESKTOPSHORTCUT" Value="0" />
+
+    <Feature Id="Main" Title="epubr" Level="1">
+      <ComponentGroupRef Id="ApplicationFiles" />
+      <ComponentGroupRef Id="Shortcuts" />
+      <ComponentGroupRef Id="FileAssociation" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="epubr" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="APPLICATIONPROGRAMSFOLDER" Name="epubr" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+  </Fragment>
+
+  <Fragment>
+    <ComponentGroup Id="ApplicationFiles" Directory="INSTALLFOLDER">
+      <Component Id="ApplicationExecutable" Guid="*">
+        <File Id="EpubrExe" Source="..\dist\epubr\epubr.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="ApplicationLicense" Guid="*">
+        <File Source="..\dist\epubr\LICENSE" KeyPath="yes" />
+      </Component>
+      <Component Id="MinizLicense" Guid="*">
+        <File Source="..\dist\epubr\LICENSE-miniz" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <Fragment>
+    <ComponentGroup Id="Shortcuts" Directory="INSTALLFOLDER">
+      <Component Id="StartMenuShortcut" Guid="*">
+        <Shortcut Id="StartMenuLink"
+                  Directory="APPLICATIONPROGRAMSFOLDER"
+                  Name="epubr"
+                  Description="Read EPUB books"
+                  Target="[#EpubrExe]"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveProgramMenuFolder" Directory="APPLICATIONPROGRAMSFOLDER" On="uninstall" />
+        <RegistryValue Root="HKLM" Key="Software\epubr" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <Component Id="DesktopShortcut" Guid="*">
+        <Shortcut Id="DesktopLink"
+                  Directory="DesktopFolder"
+                  Name="epubr"
+                  Description="Read EPUB books"
+                  Target="[#EpubrExe]"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <Condition>INSTALLDESKTOPSHORTCUT</Condition>
+        <RegistryValue Root="HKLM" Key="Software\epubr\Shortcuts" Name="Desktop" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <Fragment>
+    <ComponentGroup Id="FileAssociation" Directory="INSTALLFOLDER">
+      <!--
+        Register epubr as an available handler for .epub files, but do NOT
+        write .epub's default value or Windows UserChoice. Existing defaults
+        therefore remain untouched; users can still select epubr via Open with.
+      -->
+      <Component Id="EpubFileAssociation" Guid="*">
+        <RegistryKey Root="HKLM" Key="Software\Classes\.epub\OpenWithProgids">
+          <RegistryValue Name="epubr.epub" Type="string" Value="" KeyPath="yes" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\epubr.epub">
+          <RegistryValue Type="string" Value="EPUB document" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\epubr.epub\DefaultIcon">
+          <RegistryValue Type="string" Value="[INSTALLFOLDER]epubr.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\epubr.epub\shell\open\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]epubr.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\Applications\epubr.exe\SupportedTypes">
+          <RegistryValue Name=".epub" Type="string" Value="" />
+        </RegistryKey>
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

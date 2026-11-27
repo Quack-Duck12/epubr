@@ -1,0 +1,75 @@
+[CmdletBinding()]
+param(
+    [string]$Version = '1.0.0',
+    [switch]$SkipCompile,
+    [switch]$NoPortableZip
+)
+
+$ErrorActionPreference = 'Stop'
+$ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$DistRoot = Join-Path $ProjectRoot 'dist'
+$StageDir = Join-Path $DistRoot 'epubr'
+$ExePath = Join-Path $ProjectRoot 'epubr.exe'
+$WxsPath = Join-Path $PSScriptRoot 'Package.wxs'
+$MsiPath = Join-Path $DistRoot "epubr-$Version-x64.msi"
+
+function Require-Command([string]$Name, [string]$Hint) {
+    if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) {
+        throw "$Name was not found. $Hint"
+    }
+}
+
+Require-Command 'wix' 'Install the WiX Toolset CLI and ensure wix.exe is on PATH.'
+
+if (-not $SkipCompile) {
+    $make = Get-Command 'mingw32-make' -ErrorAction SilentlyContinue
+    if (-not $make) { $make = Get-Command 'make' -ErrorAction SilentlyContinue }
+    if (-not $make) { throw 'GNU Make was not found. Install MinGW/MSYS2 make and ensure it is on PATH.' }
+
+    Push-Location $ProjectRoot
+    try {
+        & $make.Source 'MODE=release' 'build'
+        if ($LASTEXITCODE -ne 0) { throw "Compilation failed with exit code $LASTEXITCODE." }
+    }
+    finally { Pop-Location }
+}
+
+if (-not (Test-Path $ExePath -PathType Leaf)) {
+    throw "Expected executable not found: $ExePath"
+}
+
+if (Test-Path $StageDir) { Remove-Item $StageDir -Recurse -Force }
+New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
+Copy-Item $ExePath (Join-Path $StageDir 'epubr.exe')
+Copy-Item (Join-Path $ProjectRoot 'LICENSE') $StageDir
+Copy-Item (Join-Path $ProjectRoot 'LICENSE-miniz') $StageDir
+
+# Include optional bundled fonts if the project has them.
+$FontsDir = Join-Path $ProjectRoot 'fonts'
+if (Test-Path $FontsDir -PathType Container) {
+    Copy-Item $FontsDir (Join-Path $StageDir 'fonts') -Recurse
+}
+
+# Set the MSI version without changing the source file.
+$WxsText = Get-Content $WxsPath -Raw
+$WxsText = [regex]::Replace($WxsText, '(?<=Version=")[^"]+(?=")', [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $Version }, 1)
+$TempWxs = Join-Path $PSScriptRoot '.Package.generated.wxs'
+Set-Content -Path $TempWxs -Value $WxsText -Encoding utf8
+try {
+    $WixArgs = @('build', $TempWxs, '-o', $MsiPath)
+    & wix @WixArgs
+    if ($LASTEXITCODE -ne 0) { throw "WiX build failed with exit code $LASTEXITCODE." }
+}
+finally {
+    if (Test-Path $TempWxs) { Remove-Item $TempWxs -Force }
+}
+
+if (-not $NoPortableZip) {
+    $ZipPath = Join-Path $DistRoot "epubr-$Version-portable-x64.zip"
+    if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
+    Compress-Archive -Path (Join-Path $StageDir '*') -DestinationPath $ZipPath -CompressionLevel Optimal
+    Write-Host "Portable ZIP: $ZipPath" -ForegroundColor Green
+}
+
+Write-Host "MSI installer: $MsiPath" -ForegroundColor Green
+Write-Host 'The .epub handler is registered as an available Open With option; existing defaults are not overwritten.' -ForegroundColor Cyan
