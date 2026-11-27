@@ -23,7 +23,7 @@
     <Property Id="ARPPRODUCTICON" Value="EpubrIcon" />
     <Property Id="INSTALLDESKTOPSHORTCUT" Value="0" />
     <Property Id="ARPCOMMENTS" Value="EPUB reader for Windows" />
-    <Property Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" />
 
     <!-- Standard MSI install, maintenance, repair and removal wizard. -->
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
@@ -35,9 +35,8 @@
     </Feature>
   </Package>
 
-  <WixVariable Id="WixUILicenseRtf" Value="installer\License.rtf" />
-
   <Fragment>
+    <WixVariable Id="WixUILicenseRtf" Value="installer\License.rtf" />
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="epubr" />
     </StandardDirectory>
