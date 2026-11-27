@@ -56,17 +56,21 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') {
     throw "Invalid MSI version '$Version'. Use a three-part numeric version such as 1.0.0 or 1.2.3."
 }
 $WxsText = Get-Content $WxsPath -Raw
-$OriginalWxsText = $WxsText
 $PackageVersionPattern = '(<Package\b[^>]*\bVersion=")[^"]+(")'
+$VersionMatch = [regex]::Match(
+    $WxsText,
+    $PackageVersionPattern,
+    [System.Text.RegularExpressions.RegexOptions]::Singleline
+)
+if (-not $VersionMatch.Success) {
+    throw 'Could not locate Package/@Version in Package.wxs.'
+}
 $WxsText = [regex]::Replace(
     $WxsText,
     $PackageVersionPattern,
     [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $m.Groups[1].Value + $Version + $m.Groups[2].Value },
     [System.Text.RegularExpressions.RegexOptions]::Singleline
 )
-if ($WxsText -eq $OriginalWxsText) {
-    throw 'Could not locate Package/@Version in Package.wxs.'
-}
 $TempWxs = Join-Path $PSScriptRoot '.Package.generated.wxs'
 Set-Content -Path $TempWxs -Value $WxsText -Encoding utf8
 try {
