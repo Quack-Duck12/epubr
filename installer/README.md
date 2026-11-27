@@ -1,6 +1,6 @@
 # Windows installer
 
-The WiX Toolset v4+ configuration creates a per-machine x64 MSI. It installs to
+The WiX Toolset v4+ schema configuration (also usable with WiX v7) creates a per-machine x64 MSI. It installs to
 `Program Files\epubr`, adds a Start Menu shortcut, and registers `epubr` as an
 available handler for `.epub` files.
 
@@ -19,7 +19,7 @@ then creates:
 - `dist\epubr-1.0.0-x64.msi`
 - `dist\epubr-1.0.0-portable-x64.zip`
 
-Override the version with `-Version 1.2.3`. Use `-SkipCompile` to package an
+Override the MSI product version with `-Version 1.2.3`. The script updates only `Package/@Version`; it leaves the Windows Installer engine requirement (`InstallerVersion`) unchanged. Use `-SkipCompile` to package an
 already-built `epubr.exe`, or `-NoPortableZip` to skip the ZIP.
 
 ## .epub association behavior

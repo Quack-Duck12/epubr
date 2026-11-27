@@ -7,8 +7,7 @@
       UpgradeCode="a9d5f9e3-0b1d-49aa-80d2-d0de245d20b4"
       Scope="perMachine"
       InstallerVersion="500"
-      Compressed="yes"
-      Description="A minimal EPUB reader">
+      Compressed="yes">
 
     <SummaryInformation
         Manufacturer="epubr"
@@ -69,14 +68,13 @@
         <RegistryValue Root="HKLM" Key="Software\epubr" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
       </Component>
 
-      <Component Id="DesktopShortcut" Guid="*">
+      <Component Id="DesktopShortcut" Guid="*" Condition="INSTALLDESKTOPSHORTCUT">
         <Shortcut Id="DesktopLink"
                   Directory="DesktopFolder"
                   Name="epubr"
                   Description="Read EPUB books"
                   Target="[#EpubrExe]"
                   WorkingDirectory="INSTALLFOLDER" />
-        <Condition>INSTALLDESKTOPSHORTCUT</Condition>
         <RegistryValue Root="HKLM" Key="Software\epubr\Shortcuts" Name="Desktop" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>

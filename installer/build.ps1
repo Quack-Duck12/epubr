@@ -50,9 +50,23 @@ if (Test-Path $FontsDir -PathType Container) {
     Copy-Item $FontsDir (Join-Path $StageDir 'fonts') -Recurse
 }
 
-# Set the MSI version without changing the source file.
+# Set only Package/@Version without accidentally changing InstallerVersion.
+# Work on a temporary copy so the checked-in Package.wxs remains unchanged.
+if ($Version -notmatch '^\d+\.\d+\.\d+$') {
+    throw "Invalid MSI version '$Version'. Use a three-part numeric version such as 1.0.0 or 1.2.3."
+}
 $WxsText = Get-Content $WxsPath -Raw
-$WxsText = [regex]::Replace($WxsText, '(?<=Version=")[^"]+(?=")', [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $Version }, 1)
+$OriginalWxsText = $WxsText
+$PackageVersionPattern = '(<Package\b[^>]*\bVersion=")[^"]+(")'
+$WxsText = [regex]::Replace(
+    $WxsText,
+    $PackageVersionPattern,
+    [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $m.Groups[1].Value + $Version + $m.Groups[2].Value },
+    [System.Text.RegularExpressions.RegexOptions]::Singleline
+)
+if ($WxsText -eq $OriginalWxsText) {
+    throw 'Could not locate Package/@Version in Package.wxs.'
+}
 $TempWxs = Join-Path $PSScriptRoot '.Package.generated.wxs'
 Set-Content -Path $TempWxs -Value $WxsText -Encoding utf8
 try {
