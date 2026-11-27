@@ -13,7 +13,7 @@ struct TocEntry {
 };
 
 struct Epub {
-    std::string title;
+    std::string title, author, publisher, language;
     std::vector<std::string> spine;     // zip paths in reading order
     std::vector<double> sizes;          // uncompressed bytes per spine item
     std::vector<TocEntry> toc;

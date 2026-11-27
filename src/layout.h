@@ -33,6 +33,7 @@ struct LayoutIn {
     float maxImgH;
     float imgCap;      // max image upscale
     float padTop, padBottom;
+    bool justify = true;
 };
 
 using ImgDims = std::function<bool(const std::string&, int&, int&)>;

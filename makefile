@@ -75,7 +75,7 @@ ifeq ($(PLATFORM),Windows)
     RMEXE_CMD  = if exist "$(TARGET)" del /q "$(TARGET)"
     RUN_CMD    = "$(CURDIR)/$(TARGET)"
     BLANK_CMD  = echo.
-    PLATFORM_LIBS := -lopengl32 -lgdi32 -lwinmm -static -mwindows
+    PLATFORM_LIBS := -lopengl32 -lgdi32 -lwinmm -lcomdlg32 -static -mwindows
 else
     TARGET := $(TARGET_BASE)
     MKDIR_CMD  = mkdir -p "$(OBJ_DIR)"

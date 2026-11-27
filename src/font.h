@@ -28,6 +28,9 @@ public:
     void shutdown();
     bool toggleFamily();           // serif <-> sans, false if only one found
     bool isSans() const { return cur == 1; }
+    bool hasSans() const { return have[1]; }
+    int rawFamily() const { return cur; }
+    void rawFamily(int f) { if (have[f]) cur = f; }
     void setSans(bool s) { if (have[s ? 1 : 0]) cur = s ? 1 : 0; }
 
     float adv(int style, int px, uint32_t cp);

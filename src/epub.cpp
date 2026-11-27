@@ -118,10 +118,14 @@ bool Epub::load(const char* path, std::string& err) {
     {
         Lexer lx(opf); Tok t;
         bool inMeta = false, inTitle = false;
+        std::string* fld = nullptr;
         while (lx.next(t)) {
             if (t.type == Tok::OPEN) {
                 if (t.name == "metadata") inMeta = true;
                 else if (t.name == "title" && inMeta && title.empty()) inTitle = true;
+                else if (inMeta && t.name == "creator" && author.empty()) fld = &author;
+                else if (inMeta && t.name == "publisher" && publisher.empty()) fld = &publisher;
+                else if (inMeta && t.name == "language" && language.empty()) fld = &language;
                 else if (t.name == "item") {
                     auto *id = t.get("id"), *href = t.get("href");
                     if (id && href) {
@@ -132,12 +136,14 @@ bool Epub::load(const char* path, std::string& err) {
                 } else if (t.name == "spine") { if (auto* a = t.get("toc")) tocId = *a; }
                 else if (t.name == "itemref") { if (auto* a = t.get("idref")) ids.push_back(*a); }
             } else if (t.type == Tok::TEXT && inTitle) title += decodeEntities(t.text);
+            else if (t.type == Tok::TEXT && fld) *fld += decodeEntities(t.text);
             else if (t.type == Tok::CLOSE) {
                 if (t.name == "title") inTitle = false;
+                if (t.name == "creator" || t.name == "publisher" || t.name == "language") fld = nullptr;
                 if (t.name == "metadata") inMeta = false;
             }
         }
-        title = squash(title);
+        title = squash(title); author = squash(author); publisher = squash(publisher); language = squash(language);
     }
 
     for (auto& id : ids) {

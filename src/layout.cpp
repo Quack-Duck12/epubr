@@ -91,7 +91,7 @@ void layoutChapter(Fonts& F, const Chapter& ch, const LayoutIn& in, const ImgDim
         float spW = F.adv(0, px, ' ');
         float asc = F.ascent(head ? ST_BOLD : 0, px), desc = F.descent(head ? ST_BOLD : 0, px);
         float baseOff = (lineH - (asc + desc)) / 2 + asc;
-        bool justify = b.kind == Block::Para && !b.center;
+        bool justify = in.justify && b.kind == Block::Para && !b.center;
 
         auto emit = [&](size_t a, size_t z, bool allowJustify) {
             float lw = 0;
