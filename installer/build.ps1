@@ -21,6 +21,13 @@ function Require-Command([string]$Name, [string]$Hint) {
 
 Require-Command 'wix' 'Install the WiX Toolset CLI and ensure wix.exe is on PATH.'
 
+# Install the standard MSI wizard extension if it is not already cached.
+# WiX 7 uses the extension version matching the installed WiX CLI.
+& wix extension add -g WixToolset.UI.wixext
+if ($LASTEXITCODE -ne 0) {
+    throw 'Could not install WixToolset.UI.wixext. Run: wix extension add -g WixToolset.UI.wixext'
+}
+
 if (-not $SkipCompile) {
     $make = Get-Command 'mingw32-make' -ErrorAction SilentlyContinue
     if (-not $make) { $make = Get-Command 'make' -ErrorAction SilentlyContinue }
@@ -79,7 +86,7 @@ try {
     #   assets\epubr.ico, epubr.exe, and dist\epubr\LICENSE files.
     Push-Location $ProjectRoot
     try {
-        $WixArgs = @('build', $TempWxs, '-o', $MsiPath)
+        $WixArgs = @('build', $TempWxs, '-ext', 'WixToolset.UI.wixext', '-o', $MsiPath)
         & wix @WixArgs
         $WixExitCode = $LASTEXITCODE
     }

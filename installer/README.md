@@ -1,8 +1,6 @@
 # Windows installer
 
-The WiX Toolset v4+ schema configuration (also usable with WiX v7) creates a per-machine x64 MSI. It installs to
-`Program Files\epubr`, adds a Start Menu shortcut, and registers `epubr` as an
-available handler for `.epub` files.
+The WiX Toolset v4+ schema configuration (also usable with WiX v7) creates a per-machine x64 MSI with a standard Windows Installer wizard. It lets the user choose the install directory (default: `Program Files\epubr`), displays the project license, adds Start Menu shortcuts for launching and uninstalling, and registers `epubr` as an available handler for `.epub` files. The MSI also registers normal publisher, product name, version and icon metadata in Windows Installed Apps / Programs and Features.
 
 ## Build
 
@@ -31,10 +29,11 @@ existing default reader remains the default; epubr appears as an available
 "Open with" application. Users can choose it as their default in Windows
 Settings if they want.
 
-## Uninstall
+## Install, repair and uninstall
 
-Uninstall `epubr` from Settings > Apps > Installed apps. The MSI removes the
-files, shortcuts, and association registry entries it installed.
+The MSI displays the standard WiX `WixUI_InstallDir` wizard: welcome/license, install-folder selection, confirmation, progress and completion. Running the MSI again after installation opens maintenance mode, where the user can repair or remove the application.
+
+Uninstall `epubr` from **Settings > Apps > Installed apps > epubr > Uninstall**, from **Control Panel > Programs and Features > epubr > Uninstall/Change**, or from **Start > epubr > Uninstall epubr**. Windows Installer also supports uninstalling with `msiexec /x {ProductCode}`. The MSI removes the files, shortcuts and association registry entries it installed. It does not remove per-user data under `%APPDATA%\epubr` or the user’s `%USERPROFILE%\Books` library.
 
 ## User data
 

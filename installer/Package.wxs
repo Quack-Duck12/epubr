@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package
       Name="epubr"
       Manufacturer="epubr"
@@ -21,6 +22,11 @@
     <Icon Id="EpubrIcon" SourceFile="assets\epubr.ico" />
     <Property Id="ARPPRODUCTICON" Value="EpubrIcon" />
     <Property Id="INSTALLDESKTOPSHORTCUT" Value="0" />
+    <Property Id="ARPCOMMENTS" Value="EPUB reader for Windows" />
+    <Property Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" />
+
+    <!-- Standard MSI install, maintenance, repair and removal wizard. -->
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
 
     <Feature Id="Main" Title="epubr" Level="1">
       <ComponentGroupRef Id="ApplicationFiles" />
@@ -28,6 +34,8 @@
       <ComponentGroupRef Id="FileAssociation" />
     </Feature>
   </Package>
+
+  <WixVariable Id="WixUILicenseRtf" Value="installer\License.rtf" />
 
   <Fragment>
     <StandardDirectory Id="ProgramFiles64Folder">
@@ -63,7 +71,18 @@
                   Name="epubr"
                   Description="Read EPUB books"
                   Target="[#EpubrExe]"
-                  WorkingDirectory="INSTALLFOLDER" />
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="EpubrIcon"
+                  IconIndex="0" />
+        <Shortcut Id="StartMenuUninstallLink"
+                  Directory="APPLICATIONPROGRAMSFOLDER"
+                  Name="Uninstall epubr"
+                  Description="Uninstall epubr"
+                  Target="[SystemFolder]msiexec.exe"
+                  Arguments="/x [ProductCode]"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="EpubrIcon"
+                  IconIndex="0" />
         <RemoveFolder Id="RemoveProgramMenuFolder" Directory="APPLICATIONPROGRAMSFOLDER" On="uninstall" />
         <RegistryValue Root="HKLM" Key="Software\epubr" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
       </Component>
