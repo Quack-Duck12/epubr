@@ -18,7 +18,7 @@
         DowngradeErrorMessage="A newer version of epubr is already installed." />
 
     <MediaTemplate EmbedCab="yes" />
-    <Icon Id="EpubrIcon" SourceFile="..\assets\epubr.ico" />
+    <Icon Id="EpubrIcon" SourceFile="assets\epubr.ico" />
     <Property Id="ARPPRODUCTICON" Value="EpubrIcon" />
     <Property Id="INSTALLDESKTOPSHORTCUT" Value="0" />
 
@@ -44,13 +44,13 @@
   <Fragment>
     <ComponentGroup Id="ApplicationFiles" Directory="INSTALLFOLDER">
       <Component Id="ApplicationExecutable" Guid="*">
-        <File Id="EpubrExe" Source="..\dist\epubr\epubr.exe" KeyPath="yes" />
+        <File Id="EpubrExe" Source="epubr.exe" KeyPath="yes" />
       </Component>
       <Component Id="ApplicationLicense" Guid="*">
-        <File Source="..\dist\epubr\LICENSE" KeyPath="yes" />
+        <File Source="dist\epubr\LICENSE" KeyPath="yes" />
       </Component>
       <Component Id="MinizLicense" Guid="*">
-        <File Source="..\dist\epubr\LICENSE-miniz" KeyPath="yes" />
+        <File Source="dist\epubr\LICENSE-miniz" KeyPath="yes" />
       </Component>
     </ComponentGroup>
   </Fragment>

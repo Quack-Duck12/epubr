@@ -74,9 +74,19 @@ $WxsText = [regex]::Replace(
 $TempWxs = Join-Path $PSScriptRoot '.Package.generated.wxs'
 Set-Content -Path $TempWxs -Value $WxsText -Encoding utf8
 try {
-    $WixArgs = @('build', $TempWxs, '-o', $MsiPath)
-    & wix @WixArgs
-    if ($LASTEXITCODE -ne 0) { throw "WiX build failed with exit code $LASTEXITCODE." }
+    # WiX resolves Source/SourceFile paths relative to its working directory.
+    # Run it from the project root so Package.wxs can reference:
+    #   assets\epubr.ico, epubr.exe, and dist\epubr\LICENSE files.
+    Push-Location $ProjectRoot
+    try {
+        $WixArgs = @('build', $TempWxs, '-o', $MsiPath)
+        & wix @WixArgs
+        $WixExitCode = $LASTEXITCODE
+    }
+    finally {
+        Pop-Location
+    }
+    if ($WixExitCode -ne 0) { throw "WiX build failed with exit code $WixExitCode." }
 }
 finally {
     if (Test-Path $TempWxs) { Remove-Item $TempWxs -Force }
