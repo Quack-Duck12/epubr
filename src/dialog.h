@@ -1,5 +1,7 @@
-// Native "open file" dialog. Kept apart from raylib because windows.h clashes with raylib names.
+// Native file dialogs. Paths are returned as UTF-8 strings.
 #pragma once
 #include <string>
-// Returns chosen path (UTF-8), or "" if cancelled/unavailable. err gets a hint when unavailable.
 std::string pickEpub(std::string& err);
+std::string pickBackupFile(std::string& err);
+std::string saveBackupFile(std::string& err);
+bool confirmMoveBook();

@@ -10,6 +10,10 @@
 #include <memory>
 #include <sstream>
 #include <unordered_map>
+#include <map>
+#include <filesystem>
+#include <iomanip>
+#include <ctime>
 
 #include "raylib.h"
 #include "dialog.h"
@@ -145,50 +149,120 @@ std::string configDir() {
     return d;
 }
 
-std::string clean(std::string s) {
-    for (auto& c : s) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
-    return s;
-}
-
 std::string baseName(const std::string& p) {
     size_t s = p.find_last_of("/\\");
     return s == std::string::npos ? p : p.substr(s + 1);
 }
 
-void loadState() {
-    std::string dir = configDir();
-    if (dir.empty()) return;
-    MakeDirectory(dir.c_str());
-    A.statePath = dir + "/state.txt";
-    std::ifstream in(A.statePath);
-    std::string line;
+std::string hexEncode(const std::string& in) {
+    static const char* h = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(in.size() * 2);
+    for (unsigned char c : in) { out.push_back(h[c >> 4]); out.push_back(h[c & 15]); }
+    return out;
+}
+std::string hexDecode(const std::string& in) {
+    auto nib = [](char c) -> int { if (c >= '0' && c <= '9') return c - '0'; if (c >= 'A' && c <= 'F') return c - 'A' + 10; if (c >= 'a' && c <= 'f') return c - 'a' + 10; return -1; };
+    if (in.size() % 2) return {};
+    std::string out;
+    for (size_t i = 0; i < in.size(); i += 2) { int a = nib(in[i]), b = nib(in[i + 1]); if (a < 0 || b < 0) return {}; out.push_back((char)((a << 4) | b)); }
+    return out;
+}
+std::string iniEscape(const std::string& in) {
+    std::string out;
+    for (char c : in) { if (c == '\\') out += "\\\\"; else if (c == '\n') out += "\\n"; else if (c == '\r') out += "\\r"; else out.push_back(c); }
+    return out;
+}
+std::string iniUnescape(const std::string& in) {
+    std::string out;
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] == '\\' && i + 1 < in.size()) { char c = in[++i]; out.push_back(c == 'n' ? '\n' : c == 'r' ? '\r' : c); }
+        else out.push_back(in[i]);
+    }
+    return out;
+}
+using Ini = std::map<std::string, std::map<std::string, std::string>>;
+Ini parseIni(const std::string& path) {
+    Ini ini; std::ifstream in(path); std::string line, section;
     while (std::getline(in, line)) {
-        std::vector<std::string> f;
-        std::stringstream ss(line);
-        std::string x;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+        if (line.front() == '[' && line.back() == ']') { section = line.substr(1, line.size() - 2); continue; }
+        size_t eq = line.find('='); if (eq == std::string::npos) continue;
+        ini[section][line.substr(0, eq)] = line.substr(eq + 1);
+    }
+    return ini;
+}
+std::string iniGet(const Ini& ini, const std::string& sec, const std::string& key, const std::string& def = "") {
+    auto a = ini.find(sec); if (a == ini.end()) return def;
+    auto b = a->second.find(key); return b == a->second.end() ? def : b->second;
+}
+void loadLegacyState(const std::string& path) {
+    std::ifstream in(path); std::string line;
+    while (std::getline(in, line)) {
+        std::vector<std::string> f; std::stringstream ss(line); std::string x;
         while (std::getline(ss, x, '\t')) f.push_back(x);
         if (f.size() >= 4 && f[0] == "S") {
-            A.fontPt = std::clamp(atoi(f[1].c_str()), 10, 48);
-            A.theme = std::clamp(atoi(f[2].c_str()), 0, 3);
-            A.fonts.setSans(atoi(f[3].c_str()) != 0);
-            if (f.size() >= 9) {
-                A.spacing = std::clamp(atoi(f[4].c_str()) / 100.0f, 1.2f, 2.2f);
-                A.colIdx = std::clamp(atoi(f[5].c_str()), 0, 2);
-                A.justify = atoi(f[6].c_str()) != 0;
-                A.smooth = atoi(f[7].c_str()) != 0;
-                A.pinBar = atoi(f[8].c_str()) != 0;
-                if (f.size() >= 10) A.dualMode = std::clamp(atoi(f[9].c_str()), 0, 2);
-            }
+            A.fontPt = std::clamp(atoi(f[1].c_str()), 10, 48); A.theme = std::clamp(atoi(f[2].c_str()), 0, 3); A.fonts.setSans(atoi(f[3].c_str()) != 0);
+            if (f.size() >= 9) { A.spacing = std::clamp(atoi(f[4].c_str()) / 100.0f, 1.2f, 2.2f); A.colIdx = std::clamp(atoi(f[5].c_str()), 0, 2); A.justify = atoi(f[6].c_str()) != 0; A.smooth = atoi(f[7].c_str()) != 0; A.pinBar = atoi(f[8].c_str()) != 0; if (f.size() >= 10) A.dualMode = std::clamp(atoi(f[9].c_str()), 0, 2); }
         } else if (f.size() >= 4 && f[0] == "B") {
-            Recent r{f[1], f.size() > 4 ? f[4] : baseName(f[1]), atoi(f[2].c_str()), (float)atof(f[3].c_str()),
-                     f.size() > 5 ? (float)atof(f[5].c_str()) : 0.0f};
-            A.saved.push_back(r);
-        } else if (f.size() >= 5 && f[0] == "M") {
-            A.marks.push_back(Mark{f[1], atoi(f[2].c_str()), (float)atof(f[3].c_str()), f[4]});
-        }
+            A.saved.push_back(Recent{f[1], f.size() > 4 ? f[4] : baseName(f[1]), atoi(f[2].c_str()), (float)atof(f[3].c_str()), f.size() > 5 ? (float)atof(f[5].c_str()) : 0.0f});
+        } else if (f.size() >= 5 && f[0] == "M") A.marks.push_back(Mark{f[1], atoi(f[2].c_str()), (float)atof(f[3].c_str()), f[4]});
     }
 }
-
+bool loadIniState(const std::string& path) {
+    std::ifstream check(path); std::string first; std::getline(check, first);
+    if (first != "; epubr state file - version 2") return false;
+    Ini ini = parseIni(path);
+    auto num = [&](const std::string& k, int d) { return atoi(iniGet(ini, "settings", k, std::to_string(d)).c_str()); };
+    A.fontPt = std::clamp(num("font_size", 20), 10, 48);
+    A.theme = std::clamp(num("theme", 0), 0, 3);
+    A.fonts.setSans(num("sans", 0) != 0);
+    A.spacing = std::clamp((float)atof(iniGet(ini, "settings", "line_spacing", "1.50").c_str()), 1.2f, 2.2f);
+    A.colIdx = std::clamp(num("column_width", 1), 0, 2);
+    A.justify = num("justify", 1) != 0; A.smooth = num("smooth_scroll", 1) != 0;
+    A.pinBar = num("pin_toolbar", 0) != 0; A.dualMode = std::clamp(num("page_layout", 2), 0, 2);
+    int rc = std::clamp(num("recent_count", 0), 0, 100);
+    int mc = std::clamp(num("bookmark_count", 0), 0, 10000);
+    for (int i = 0; i < rc; ++i) {
+        std::string sec = "recent." + std::to_string(i), pathv = hexDecode(iniGet(ini, sec, "path"));
+        if (!pathv.empty()) A.saved.push_back(Recent{pathv, iniUnescape(iniGet(ini, sec, "title")), atoi(iniGet(ini, sec, "chapter", "0").c_str()), (float)atof(iniGet(ini, sec, "fraction", "0").c_str()), (float)atof(iniGet(ini, sec, "progress", "0").c_str())});
+    }
+    for (int i = 0; i < mc; ++i) {
+        std::string sec = "bookmark." + std::to_string(i), pathv = hexDecode(iniGet(ini, sec, "path"));
+        if (!pathv.empty()) A.marks.push_back(Mark{pathv, atoi(iniGet(ini, sec, "chapter", "0").c_str()), (float)atof(iniGet(ini, sec, "fraction", "0").c_str()), iniUnescape(iniGet(ini, sec, "label"))});
+    }
+    return true;
+}
+void saveState();
+void loadState() {
+    std::string dir = configDir(); if (dir.empty()) return;
+    MakeDirectory(dir.c_str());
+    A.statePath = dir + "/state.ini";
+    if (loadIniState(A.statePath)) return;
+    std::string legacy = dir + "/state.txt";
+    if (std::ifstream(A.statePath).good()) { toast("State file format not recognized; defaults loaded"); return; }
+    if (std::ifstream(legacy).good()) { loadLegacyState(legacy); saveState(); }
+}
+std::string serializeState() {
+    std::ostringstream out;
+    out << "; epubr state file - version 2\n; UTF-8 text; paths are hex-encoded; text values use backslash escapes\n";
+    out << "[settings]\n" << "font_size=" << A.fontPt << "\ntheme=" << A.theme << "\nsans=" << (A.fonts.isSans() ? 1 : 0)
+        << "\nline_spacing=" << std::fixed << std::setprecision(2) << A.spacing << "\ncolumn_width=" << A.colIdx
+        << "\njustify=" << (A.justify ? 1 : 0) << "\nsmooth_scroll=" << (A.smooth ? 1 : 0)
+        << "\npin_toolbar=" << (A.pinBar ? 1 : 0) << "\npage_layout=" << A.dualMode
+        << "\nrecent_count=" << A.saved.size() << "\nbookmark_count=" << A.marks.size() << "\n";
+    out << std::setprecision(7);
+    for (size_t i = 0; i < A.saved.size(); ++i) {
+        const auto& e = A.saved[i]; out << "\n[recent." << i << "]\npath=" << hexEncode(e.path) << "\ntitle=" << iniEscape(e.title)
+            << "\nchapter=" << e.chap << "\nfraction=" << e.frac << "\nprogress=" << e.prog << "\n";
+    }
+    for (size_t i = 0; i < A.marks.size(); ++i) {
+        const auto& m = A.marks[i]; out << "\n[bookmark." << i << "]\npath=" << hexEncode(m.path) << "\nlabel=" << iniEscape(m.label)
+            << "\nchapter=" << m.chap << "\nfraction=" << m.frac << "\n";
+    }
+    return out.str();
+}
 void saveState() {
     if (A.statePath.empty()) return;
     if (A.book) {
@@ -197,13 +271,18 @@ void saveState() {
         A.saved.insert(A.saved.begin(), Recent{A.bookPath, A.book->title, A.chap, frac, progress()});
         if (A.saved.size() > 100) A.saved.resize(100);
     }
-    std::ofstream out(A.statePath, std::ios::trunc);
-    out << "S\t" << A.fontPt << '\t' << A.theme << '\t' << (A.fonts.isSans() ? 1 : 0) << '\t' << (int)std::lround(A.spacing * 100)
-        << '\t' << A.colIdx << '\t' << (A.justify ? 1 : 0) << '\t' << (A.smooth ? 1 : 0) << '\t' << (A.pinBar ? 1 : 0) << '\t' << A.dualMode << '\n';
-    for (auto& e : A.saved)
-        out << "B\t" << clean(e.path) << '\t' << e.chap << '\t' << e.frac << '\t' << clean(e.title) << '\t' << e.prog << '\n';
-    for (auto& m : A.marks)
-        out << "M\t" << clean(m.path) << '\t' << m.chap << '\t' << m.frac << '\t' << clean(m.label) << '\n';
+    std::string data = serializeState(), old;
+    { std::ifstream in(A.statePath, std::ios::binary); if (in) { std::ostringstream ss; ss << in.rdbuf(); old = ss.str(); } }
+    if (old == data) return;
+    if (!old.empty()) {
+        std::string dir = configDir() + "/backups"; MakeDirectory(dir.c_str());
+        std::string backup = dir + "/state-latest.ini";
+        std::error_code ec; std::filesystem::copy_file(std::filesystem::u8path(A.statePath), std::filesystem::u8path(backup), std::filesystem::copy_options::overwrite_existing, ec);
+    }
+    std::string tmp = A.statePath + ".tmp";
+    { std::ofstream out(tmp, std::ios::binary | std::ios::trunc); out << data; if (!out) return; }
+    std::error_code ec; std::filesystem::remove(std::filesystem::u8path(A.statePath), ec); ec.clear();
+    std::filesystem::rename(std::filesystem::u8path(tmp), std::filesystem::u8path(A.statePath), ec);
 }
 
 // ---------------------------------------------------------------- images
@@ -405,6 +484,74 @@ void openDialog() {
     if (!p.empty()) openBook(p);
     else if (!err.empty()) toast(err);
     A.dirty = true;
+}
+
+std::string booksDirectory() {
+#ifdef _WIN32
+    const char* home = getenv("USERPROFILE");
+#else
+    const char* home = getenv("HOME");
+#endif
+    return home ? std::string(home) + "/Books" : std::string();
+}
+std::string uniqueBookDestination(const std::string& source) {
+    namespace fs = std::filesystem;
+    std::string dir = booksDirectory(); if (dir.empty()) return {};
+    std::error_code ec; fs::create_directories(fs::u8path(dir), ec); if (ec) return {};
+    fs::path src = fs::u8path(source), destDir = fs::u8path(dir), candidate = destDir / src.filename();
+    if (!fs::exists(candidate, ec)) return candidate.u8string();
+    std::string stem = src.stem().u8string(), ext = src.extension().u8string();
+    for (int i = 2; i < 10000; ++i) {
+        candidate = destDir / fs::u8path(stem + " (" + std::to_string(i) + ")" + ext);
+        if (!fs::exists(candidate, ec)) return candidate.u8string();
+    }
+    return {};
+}
+void putCurrentBookInBooks(bool moveFile) {
+    if (!A.book || A.bookPath.empty()) return;
+    if (moveFile && !confirmMoveBook()) return;
+    namespace fs = std::filesystem;
+    std::string oldPath = A.bookPath, destPath = uniqueBookDestination(oldPath);
+    if (destPath.empty()) { toast("Could not create your Books folder"); return; }
+    std::error_code ec;
+    fs::copy_file(fs::u8path(oldPath), fs::u8path(destPath), fs::copy_options::none, ec);
+    if (ec) { toast("Could not copy book: " + ec.message()); return; }
+    if (moveFile) {
+        fs::remove(fs::u8path(oldPath), ec);
+        if (ec) { fs::remove(fs::u8path(destPath)); toast("Copied, but could not remove original: " + ec.message()); return; }
+    }
+    saveState();
+    for (auto& e : A.saved) if (e.path == oldPath) e.path = destPath;
+    for (auto& m : A.marks) if (m.path == oldPath) m.path = destPath;
+    A.book.reset();
+    if (openBook(destPath)) { saveState(); toast(moveFile ? "Book moved to your Books folder" : "Book copied to your Books folder"); }
+    else toast("Book was copied, but could not be reopened");
+}
+void exportBackup() {
+    saveState(); std::string err, dest = saveBackupFile(err);
+    if (dest.empty()) { if (!err.empty()) toast(err); return; }
+    std::error_code ec;
+    std::filesystem::copy_file(std::filesystem::u8path(A.statePath), std::filesystem::u8path(dest), std::filesystem::copy_options::overwrite_existing, ec);
+    toast(ec ? "Backup export failed: " + ec.message() : "Backup exported");
+}
+void restoreBackup() {
+    std::string err, src = pickBackupFile(err);
+    if (src.empty()) { if (!err.empty()) toast(err); return; }
+    std::ifstream in(std::filesystem::u8path(src)); std::string header; std::getline(in, header);
+    if (header != "; epubr state file - version 2") { toast("This is not a supported epubr backup"); return; }
+    std::string currentPath = A.book ? A.bookPath : std::string();
+    saveState();
+    std::error_code ec;
+    std::filesystem::copy_file(std::filesystem::u8path(src), std::filesystem::u8path(A.statePath), std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) { toast("Backup restore failed: " + ec.message()); return; }
+    A.book.reset(); A.saved.clear(); A.marks.clear();
+    A.fontPt = 20; A.theme = 0; A.fonts.setSans(false); A.spacing = 1.5f; A.colIdx = 1;
+    A.justify = true; A.smooth = true; A.pinBar = false; A.dualMode = 2;
+    loadState();
+    if (!currentPath.empty()) openBook(currentPath);
+    else { A.dirty = true; toast("Backup restored"); }
+    saveState();
+    toast("Backup restored");
 }
 
 void scrollBy(float d) {
@@ -1317,14 +1464,23 @@ void panelLib() {
     std::vector<int> mi;
     for (size_t i = 0; i < A.marks.size(); ++i) if (A.book && A.marks[i].path == A.bookPath) mi.push_back((int)i);
     size_t nRec = std::min<size_t>(A.saved.size(), 8);
-    float h = pad + bh + u * 0.9f;
-    if (A.book) h += u * 1.7f + bh + u * 0.4f + std::max<size_t>(1, mi.size()) * row + u * 0.9f;
+    float h = pad + bh + u * 0.7f + row * (A.book ? 2.0f : 1.0f) + u * 0.9f;
+    if (A.book) h += row + u * 0.5f + u * 1.7f + bh + u * 0.4f + std::max<size_t>(1, mi.size()) * row + u * 0.9f;
     h += u * 1.7f + std::max<size_t>(1, nRec) * row + pad;
     Rectangle r = beginPanel(P_LIB, u * 26, h);
     float x = r.x + pad, iw = r.width - pad * 2, y = r.y + pad - A.pScroll;
 
     if (btnO(Rectangle{x, y, iw, bh}, "Open file...    Ctrl+O")) { defer([] { closePanel(); openDialog(); }); }
-    y += bh + u * 0.9f;
+    y += bh + u * 0.65f;
+    float gap = u * 0.35f, half = (iw - gap) / 2;
+    if (A.book) {
+        if (btnO(Rectangle{x, y, half, row}, "Copy to Books")) defer([] { putCurrentBookInBooks(false); });
+        if (btnO(Rectangle{x + half + gap, y, half, row}, "Move to Books")) defer([] { putCurrentBookInBooks(true); });
+        y += row + u * 0.45f;
+    }
+    if (btnO(Rectangle{x, y, half, row}, "Export backup")) defer([] { exportBackup(); });
+    if (btnO(Rectangle{x + half + gap, y, half, row}, "Restore backup")) defer([] { restoreBackup(); });
+    y += row + u * 0.9f;
 
     if (A.book) {
         section("BOOKMARKS", x, y);

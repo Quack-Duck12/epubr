@@ -35,3 +35,7 @@ Settings if they want.
 
 Uninstall `epubr` from Settings > Apps > Installed apps. The MSI removes the
 files, shortcuts, and association registry entries it installed.
+
+## User data
+
+epubr stores per-user settings, recent books, reading positions and bookmarks in `%APPDATA%\epubr\state.ini`. The installer does not place user data under Program Files and does not remove it during uninstall. The application maintains a rolling backup at `%APPDATA%\epubr\backups\state-latest.ini`; users can also export or restore backups from Library. The app's Copy to Books / Move to Books actions target `%USERPROFILE%\Books`.
