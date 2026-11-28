@@ -26,15 +26,16 @@
 
 namespace {
 
-enum Panel { P_NONE, P_TOC, P_GOTO, P_FIND, P_VIEW, P_TEXT, P_LIB, P_INFO, P_HELP, P_COUNT };
+enum Panel { P_NONE, P_TOC, P_GOTO, P_FIND, P_VIEW, P_TEXT, P_LIB, P_INFO, P_HELP, P_SET, P_COUNT };
 
-struct Theme { Color bg, fg, dim, accent, panel; const char* name; };
-const Theme THEMES[4] = {
+struct Theme { Color bg, fg, dim, accent, panel; std::string name; };
+const Theme BUILTIN_THEMES[4] = {
     {{251, 250, 246, 255}, {34, 34, 36, 255}, {140, 140, 136, 255}, {176, 78, 42, 255}, {240, 238, 231, 255}, "Paper"},
     {{244, 236, 216, 255}, {67, 52, 34, 255}, {150, 130, 104, 255}, {160, 82, 36, 255}, {234, 224, 198, 255}, "Sepia"},
     {{22, 24, 29, 255}, {200, 203, 211, 255}, {104, 108, 118, 255}, {224, 138, 92, 255}, {30, 33, 40, 255}, "Night"},
     {{0, 0, 0, 255}, {190, 190, 190, 255}, {110, 110, 110, 255}, {230, 160, 60, 255}, {22, 22, 22, 255}, "Black"},
 };
+std::vector<Theme> THEMES(BUILTIN_THEMES, BUILTIN_THEMES + 4);  // replaced by the theme files at start
 const float COLEM[3] = {28.f, 34.f, 44.f};
 
 struct Pos { int w = -1, c = 0; };
@@ -135,7 +136,11 @@ struct App {
     bool coverPending = false;
     std::vector<std::string> importQ;
     int importAdded = 0;
-    bool modalOn() const { return menuOn || editOn || linkOn; }
+    bool modalOn() const { return menuOn || editOn || linkOn || resetOn; }
+
+    // settings
+    std::string booksDirSetting, setPath;  // "" = default ~/Books
+    bool scanSub = true, resetOn = false;
 
     // links
     int overLink = -1, pressLink = -1;
@@ -150,7 +155,7 @@ struct App {
     bool importQuiet = false;
 } A;
 
-const Theme& TH() { return THEMES[A.theme]; }
+const Theme& TH() { return THEMES[std::clamp(A.theme, 0, (int)THEMES.size() - 1)]; }
 Color al(Color c, int a) { c.a = (unsigned char)a; return c; }
 void defer(std::function<void()> f) { A.deferred = std::move(f); A.dirty = true; }
 void markSave() { A.saveFlag = true; }
@@ -190,6 +195,136 @@ std::string configDir() {
 std::string baseName(const std::string& p) {
     size_t s = p.find_last_of("/\\");
     return s == std::string::npos ? p : p.substr(s + 1);
+}
+
+// ---------------------------------------------------------------- themes: plain text files, one per theme
+std::string themesDir() { std::string d = configDir(); return d.empty() ? d : d + "/themes"; }
+std::vector<std::string> themeErrors;
+
+std::string thTrim(const std::string& s) {
+    size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? "" : s.substr(a, b - a + 1);
+}
+std::string thLower(std::string s) { for (auto& c : s) c = (char)std::tolower((unsigned char)c); return s; }
+Color mixColor(Color a, Color b, float t) {
+    auto m = [&](unsigned char x, unsigned char y) { return (unsigned char)std::lround(x + (y - x) * t); };
+    return Color{m(a.r, b.r), m(a.g, b.g), m(a.b, b.b), 255};
+}
+bool parseColor(const std::string& in, Color& out) {  // #RRGGBB, #RGB, #RRGGBBAA or r,g,b
+    std::string v = thTrim(in);
+    if (v.empty()) return false;
+    if (v[0] == '#') {
+        std::string h = v.substr(1);
+        for (char c : h) if (!std::isxdigit((unsigned char)c)) return false;
+        if (h.size() == 3) { std::string e; for (char c : h) { e += c; e += c; } h = e; }
+        if (h.size() != 6 && h.size() != 8) return false;
+        auto b = [&](int i) { return (unsigned char)strtol(h.substr(i, 2).c_str(), nullptr, 16); };
+        out = Color{b(0), b(2), b(4), h.size() == 8 ? b(6) : (unsigned char)255};
+        return true;
+    }
+    int n[4] = {0, 0, 0, 255}, k = 0;
+    std::stringstream ss(v);
+    std::string x;
+    while (k < 4 && std::getline(ss, x, ',')) {
+        char* e = nullptr;
+        long l = strtol(x.c_str(), &e, 10);
+        if (e == x.c_str() || l < 0 || l > 255) return false;
+        n[k++] = (int)l;
+    }
+    if (k < 3) return false;
+    out = Color{(unsigned char)n[0], (unsigned char)n[1], (unsigned char)n[2], (unsigned char)n[3]};
+    return true;
+}
+bool parseThemeFile(const std::filesystem::path& p, Theme& th, std::string& err) {
+    std::ifstream in(p);
+    if (!in) { err = "cannot read file"; return false; }
+    std::string line, name;
+    Color c[5]{};
+    bool has[5] = {false, false, false, false, false};
+    while (std::getline(in, line)) {
+        std::string l = thTrim(line);
+        if (l.empty() || l[0] == '#' || l[0] == ';') continue;
+        size_t eq = l.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = thLower(thTrim(l.substr(0, eq))), v = thTrim(l.substr(eq + 1));
+        if (k == "name") { name = v; continue; }
+        int slot = (k == "background" || k == "bg") ? 0 : (k == "text" || k == "fg" || k == "foreground") ? 1 : (k == "dim" || k == "muted") ? 2
+                 : k == "accent" ? 3 : (k == "panel" || k == "surface") ? 4 : -1;
+        if (slot < 0) continue;
+        if (!parseColor(v, c[slot])) { err = "bad colour for '" + k + "'"; return false; }
+        has[slot] = true;
+    }
+    if (!has[0] || !has[1]) { err = "needs at least background and text"; return false; }
+    c[0].a = c[1].a = 255;
+    if (!has[2]) c[2] = mixColor(c[1], c[0], 0.5f);
+    if (!has[3]) c[3] = Color{176, 78, 42, 255};
+    if (!has[4]) c[4] = mixColor(c[0], c[1], 0.06f);
+    th = Theme{c[0], c[1], c[2], c[3], c[4], name};
+    return true;
+}
+void writeDefaultThemes(const std::filesystem::path& dir) {
+    static const char* FILES[4] = {"01-paper.theme", "02-sepia.theme", "03-night.theme", "04-black.theme"};
+    for (int i = 0; i < 4; ++i) {
+        const Theme& t = BUILTIN_THEMES[i];
+        std::ofstream o(dir / FILES[i]);
+        if (!o) return;
+        auto hex = [](Color c) { char b[16]; snprintf(b, sizeof b, "#%02X%02X%02X", c.r, c.g, c.b); return std::string(b); };
+        o << "# epubr theme. Edit the colours, or copy this file to make your own, then press Reload in Settings.\n"
+             "# Colours are #RRGGBB (also #RGB or r,g,b). Only background and text are required.\n"
+             "# dim = secondary text and borders, accent = links, buttons and highlights, panel = bars and menus.\n"
+             "# Themes are listed in file name order. Delete a file to remove its theme.\n"
+          << "name = " << t.name << "\nbackground = " << hex(t.bg) << "\ntext = " << hex(t.fg) << "\ndim = " << hex(t.dim)
+          << "\naccent = " << hex(t.accent) << "\npanel = " << hex(t.panel) << "\n";
+    }
+}
+int themeIndex(const std::string& name) {
+    if (name.empty()) return -1;
+    for (size_t i = 0; i < THEMES.size(); ++i) if (thLower(THEMES[i].name) == thLower(name)) return (int)i;
+    return -1;
+}
+void loadThemes() {
+    namespace fs = std::filesystem;
+    std::string cur = (A.theme >= 0 && A.theme < (int)THEMES.size()) ? THEMES[A.theme].name : "";
+    themeErrors.clear();
+    std::vector<fs::path> dirs;
+    std::error_code ec;
+    std::string cd = themesDir();
+    if (!cd.empty()) dirs.push_back(fs::u8path(cd));
+    fs::path ex = fs::u8path(GetApplicationDirectory()) / "themes";  // themes next to the program work too
+    if (fs::is_directory(ex, ec) && (dirs.empty() || !fs::equivalent(ex, dirs[0], ec))) dirs.push_back(ex);
+    std::vector<Theme> out;
+    for (size_t di = 0; di < dirs.size(); ++di) {
+        const fs::path& dp = dirs[di];
+        if (di == 0) {  // first run: write the built-in themes out as editable examples
+            fs::create_directories(dp, ec);
+            bool any = false;
+            for (fs::directory_iterator it(dp, ec), end; !ec && it != end; it.increment(ec)) if (thLower(it->path().extension().u8string()) == ".theme") any = true;
+            if (!any) writeDefaultThemes(dp);
+        }
+        std::vector<fs::path> files;
+        for (fs::directory_iterator it(dp, ec), end; !ec && it != end; it.increment(ec))
+            if (it->is_regular_file(ec) && thLower(it->path().extension().u8string()) == ".theme") files.push_back(it->path());
+        std::sort(files.begin(), files.end(), [](const fs::path& a, const fs::path& b) { return thLower(a.filename().u8string()) < thLower(b.filename().u8string()); });
+        for (auto& f : files) {
+            Theme th;
+            std::string err;
+            if (!parseThemeFile(f, th, err)) { themeErrors.push_back(f.filename().u8string() + ": " + err); continue; }
+            if (th.name.empty()) {
+                std::string st = f.stem().u8string();
+                size_t k = 0;
+                while (k < st.size() && (std::isdigit((unsigned char)st[k]) || st[k] == '-' || st[k] == '_' || st[k] == ' ')) ++k;
+                th.name = k < st.size() ? st.substr(k) : st;
+                if (!th.name.empty()) th.name[0] = (char)std::toupper((unsigned char)th.name[0]);
+            }
+            bool dup = false;
+            for (auto& o : out) if (thLower(o.name) == thLower(th.name)) dup = true;
+            if (!dup) out.push_back(th);
+        }
+    }
+    if (out.empty()) { out.assign(BUILTIN_THEMES, BUILTIN_THEMES + 4); themeErrors.push_back("No usable theme files found; using the built-in themes"); }
+    THEMES = out;
+    int idx = themeIndex(cur);
+    A.theme = idx >= 0 ? idx : std::clamp(A.theme, 0, (int)THEMES.size() - 1);
 }
 
 std::string hexEncode(const std::string& in) {
@@ -254,7 +389,12 @@ bool loadIniState(const std::string& path) {
     Ini ini = parseIni(path);
     auto num = [&](const std::string& k, int d) { return atoi(iniGet(ini, "settings", k, std::to_string(d)).c_str()); };
     A.fontPt = std::clamp(num("font_size", 20), 10, 48);
-    A.theme = std::clamp(num("theme", 0), 0, 3);
+    {
+        int ti = themeIndex(iniUnescape(iniGet(ini, "settings", "theme_name")));
+        A.theme = ti >= 0 ? ti : std::clamp(num("theme", 0), 0, (int)THEMES.size() - 1);
+    }
+    A.booksDirSetting = hexDecode(iniGet(ini, "settings", "books_dir"));
+    A.scanSub = num("books_subfolders", 1) != 0;
     A.fonts.setSans(num("sans", 0) != 0);
     A.spacing = std::clamp((float)atof(iniGet(ini, "settings", "line_spacing", "1.50").c_str()), 1.2f, 2.2f);
     A.colIdx = std::clamp(num("column_width", 1), 0, 2);
@@ -295,7 +435,7 @@ void loadState() {
 std::string serializeState() {
     std::ostringstream out;
     out << "; epubr state file - version 2\n; UTF-8 text; paths are hex-encoded; text values use backslash escapes\n";
-    out << "[settings]\n" << "font_size=" << A.fontPt << "\ntheme=" << A.theme << "\nsans=" << (A.fonts.isSans() ? 1 : 0)
+    out << "[settings]\n" << "font_size=" << A.fontPt << "\ntheme=" << A.theme << "\ntheme_name=" << iniEscape(TH().name) << "\nbooks_dir=" << hexEncode(A.booksDirSetting) << "\nbooks_subfolders=" << (A.scanSub ? 1 : 0) << "\nsans=" << (A.fonts.isSans() ? 1 : 0)
         << "\nline_spacing=" << std::fixed << std::setprecision(2) << A.spacing << "\ncolumn_width=" << A.colIdx
         << "\njustify=" << (A.justify ? 1 : 0) << "\nsmooth_scroll=" << (A.smooth ? 1 : 0)
         << "\npin_toolbar=" << (A.pinBar ? 1 : 0) << "\npage_layout=" << A.dualMode << "\nhome_sort=" << A.sortMode
@@ -460,6 +600,7 @@ void relayout(float frac) {  // frac = scroll / height to preserve, or <0 to com
 
 void closePanel() {
     if (A.panel == P_FIND) { A.matches.clear(); A.curMatch = -1; }
+    if (A.focus == 6) A.focus = 0;
     A.panel = P_NONE;
     A.pScroll = 0;
     A.dirty = true;
@@ -560,7 +701,7 @@ void openDialog() {
     A.dirty = true;
 }
 
-std::string booksDirectory() {
+std::string defaultBooksDirectory() {
 #ifdef _WIN32
     const char* home = getenv("USERPROFILE");
 #else
@@ -568,6 +709,7 @@ std::string booksDirectory() {
 #endif
     return home ? std::string(home) + "/Books" : std::string();
 }
+std::string booksDirectory() { return A.booksDirSetting.empty() ? defaultBooksDirectory() : A.booksDirSetting; }
 std::string uniqueBookDestination(const std::string& source) {
     namespace fs = std::filesystem;
     std::string dir = booksDirectory(); if (dir.empty()) return {};
@@ -619,7 +761,7 @@ void restoreBackup() {
     std::filesystem::copy_file(std::filesystem::u8path(src), std::filesystem::u8path(A.statePath), std::filesystem::copy_options::overwrite_existing, ec);
     if (ec) { toast("Backup restore failed: " + ec.message()); return; }
     A.book.reset(); A.saved.clear(); A.marks.clear(); A.ignored.clear();
-    A.fontPt = 20; A.theme = 0; A.fonts.setSans(false); A.spacing = 1.5f; A.colIdx = 1;
+    A.fontPt = 20; A.theme = 0; A.fonts.setSans(false); A.spacing = 1.5f; A.colIdx = 1; A.booksDirSetting.clear(); A.scanSub = true;
     A.justify = true; A.smooth = true; A.pinBar = false; A.dualMode = 2;
     loadState();
     if (!currentPath.empty()) openBook(currentPath);
@@ -717,10 +859,10 @@ void goHome() {
     SetWindowTitle("epubr");
     A.dirty = true;
 }
-void addFolder(const std::string& dir, bool quiet = false) {
+void addFolder(const std::string& dir, bool quiet = false, bool recursive = true) {
     if (!quiet) A.importQuiet = false;                       // a manual import always reports
     else if (A.importQ.empty()) A.importQuiet = true;
-    FilePathList fl = LoadDirectoryFilesEx(dir.c_str(), ".epub", true);
+    FilePathList fl = LoadDirectoryFilesEx(dir.c_str(), ".epub", recursive);
     for (unsigned i = 0; i < fl.count; ++i) A.importQ.push_back(fl.paths[i]);
     unsigned n = fl.count;
     UnloadDirectoryFiles(fl);
@@ -761,15 +903,73 @@ void pumpImport() {  // a few ms per frame so a big folder never freezes the win
     }
     A.dirty = true;
 }
-// Books folders picked up automatically: ~/Books (the one "Copy to Books" fills) and, on Linux, /Books.
+// The Books folder is picked up automatically: the one chosen in Settings, or ~/Books (plus /Books on Linux) by default.
 void autoScan() {
     std::vector<std::string> dirs;
     std::string home = booksDirectory();
     if (!home.empty()) dirs.push_back(home);
 #ifndef _WIN32
-    if (home != "/Books") dirs.push_back("/Books");
+    if (A.booksDirSetting.empty() && home != "/Books") dirs.push_back("/Books");
 #endif
-    for (auto& d : dirs) if (DirectoryExists(d.c_str())) addFolder(d, true);
+    for (auto& d : dirs) if (DirectoryExists(d.c_str())) addFolder(d, true, A.scanSub);
+}
+
+void applyBooksPath() {
+    namespace fs = std::filesystem;
+    std::string p = A.setPath;
+    while (!p.empty() && (p.back() == ' ' || p.back() == '\t')) p.pop_back();
+    size_t st = p.find_first_not_of(" \t");
+    p = st == std::string::npos ? "" : p.substr(st);
+    if (p.empty()) A.booksDirSetting.clear();
+    else {
+#ifndef _WIN32
+        if (p[0] == '~' && (p.size() == 1 || p[1] == '/')) if (const char* h = getenv("HOME")) p = std::string(h) + p.substr(1);
+#endif
+        std::error_code ec;
+        fs::path fp = fs::absolute(fs::u8path(p), ec);
+        if (ec) { toast("That is not a valid folder path"); return; }
+        if (fs::exists(fp, ec) && !fs::is_directory(fp, ec)) { toast("That path is a file, not a folder"); return; }
+        if (!fs::exists(fp, ec)) { fs::create_directories(fp, ec); if (ec) { toast("Could not create that folder"); return; } }
+        std::string norm = fp.lexically_normal().u8string();
+        while (norm.size() > 1 && (norm.back() == '/' || norm.back() == '\\') && !(norm.size() == 3 && norm[1] == ':')) norm.pop_back();
+        A.booksDirSetting = norm == defaultBooksDirectory() ? "" : norm;
+    }
+    A.setPath = booksDirectory();
+    saveState();
+    autoScan();
+    toast(A.booksDirSetting.empty() ? "Using the default Books folder" : "Books folder changed");
+    A.dirty = true;
+}
+
+void browseBooksPath() {
+    std::string err, p = pickFolder(err);
+    if (!p.empty()) { A.setPath = p; applyBooksPath(); }
+    else if (!err.empty()) toast(err);
+}
+
+void openThemesFolder() {
+    std::string d = themesDir(), err;
+    if (d.empty()) { toast("No settings folder available"); return; }
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::u8path(d), ec);
+    if (!openUrl(d, err)) toast(err.empty() ? "Could not open the folder" : err);  // internal path, not a book link
+}
+
+void resetLibrary() {
+    if (A.book) goHome();  // saves and closes the open book first
+    A.importQ.clear();
+    A.importAdded = 0;
+    for (auto& kv : A.covers) if (kv.second.t.id) UnloadTexture(kv.second.t);
+    A.covers.clear();
+    A.saved.clear();
+    A.marks.clear();
+    A.ignored.clear();
+    A.hsQuery.clear(); A.hVal.clear(); A.hScroll = 0;
+    A.menuOn = A.editOn = false; A.focus = 0;
+    saveState();
+    toast("Library reset");
+    autoScan();  // books in the Books folder come straight back
+    A.dirty = true;
 }
 void removeBook(const std::string& p) {
     if (std::find(A.ignored.begin(), A.ignored.end(), p) == A.ignored.end()) A.ignored.push_back(p);  // scans must not bring it back
@@ -810,7 +1010,7 @@ void commitEdit() {
     fixFilter();
 }
 std::string* focusStr() {
-    switch (A.focus) { case 1: return &A.hsQuery; case 2: return &A.edCat; case 3: return &A.edTags; case 4: return &A.edSeries; case 5: return &A.edNo; }
+    switch (A.focus) { case 1: return &A.hsQuery; case 2: return &A.edCat; case 3: return &A.edTags; case 4: return &A.edSeries; case 5: return &A.edNo; case 6: return &A.setPath; }
     return nullptr;
 }
 
@@ -1206,6 +1406,7 @@ void openPanel(Panel p) {
     A.pScroll = 0;
     if (p == P_TOC) { A.tocSel = currentTocIndex(); A.tocScroll = 0; tocEnsureVisible(); tocClamp(); }
     if (p == P_FIND && !A.findQ.empty()) runFind(true);
+    if (p == P_SET) { A.setPath = booksDirectory(); loadThemes(); }
     A.dirty = true;
 }
 void togglePanel(Panel p) { if (A.panel == p) closePanel(); else openPanel(p); }
@@ -1558,6 +1759,12 @@ void drawToast() {
 }
 
 // ---------------------------------------------------------------- render: top bar
+void drawGear(float cx, float cy, float r, Color c, Color hole) {
+    for (int i = 0; i < 4; ++i) DrawRectanglePro(Rectangle{cx, cy, r * 0.5f, r * 2.0f}, Vector2{r * 0.25f, r}, i * 45.0f, c);
+    DrawCircleV(Vector2{cx, cy}, r * 0.78f, c);
+    DrawCircleV(Vector2{cx, cy}, r * 0.34f, hole);
+}
+
 void drawBar() {
     if (A.barT < 0.01f) return;
     const Theme& t = TH();
@@ -1571,10 +1778,10 @@ void drawBar() {
     std::vector<It> Ls, Rs;
     if (A.book) {
         Ls = {{"Library", P_LIB}, {"Contents", P_TOC}, {"Go to", P_GOTO}, {"Find", P_FIND}};
-        Rs = {{"View", P_VIEW}, {"Text", P_TEXT}, {"Info", P_INFO}, {"?", P_HELP}};
+        Rs = {{"View", P_VIEW}, {"Text", P_TEXT}, {"Info", P_INFO}, {"", P_SET}, {"?", P_HELP}};
     } else {
         Ls = {{"Library", P_LIB}};
-        Rs = {{"View", P_VIEW}, {"Text", P_TEXT}, {"?", P_HELP}};
+        Rs = {{"View", P_VIEW}, {"Text", P_TEXT}, {"", P_SET}, {"?", P_HELP}};
     }
     float x = u * 0.8f;
     for (auto& it : Ls) {
@@ -1586,10 +1793,12 @@ void drawBar() {
     float leftEnd = x, xr = A.W - u * 0.8f;
     for (size_t i = Rs.size(); i-- > 0;) {
         auto& it = Rs[i];
-        float w = it.p == P_HELP ? bhB : textW(it.s, 0, A.uiPx) + padX * 2;
+        bool sq = it.p == P_HELP || it.p == P_SET;
+        float w = sq ? bhB : textW(it.s, 0, A.uiPx) + padX * 2;
         xr -= w;
         A.anchor[it.p] = xr + w / 2;
         if (btn(Rectangle{xr, by, w, bhB}, it.s, A.panel == it.p)) togglePanel(it.p);
+        if (it.p == P_SET) drawGear(xr + w / 2, by + bhB / 2, u * 0.62f, A.panel == it.p ? t.accent : t.fg, A.panel == it.p ? al(t.panel, 255) : t.panel);
         xr -= gap;
     }
     A.anchor[P_HELP] = A.W / 2.0f;
@@ -1629,14 +1838,16 @@ void drawToc() {
 void panelView() {
     const Theme& t = TH();
     float u = A.uiPx, pad = u * 1.1f, gap = u * 0.6f, cardH = u * 4.6f, row = u * 2.4f;
-    float h = pad + u * 1.7f + cardH + u * 0.8f + u * 1.7f + row + u * 0.8f + u * 1.7f + row + u * 0.8f + u * 1.7f + row + u * 0.2f + u * 1.3f + pad;
+    int nth = (int)THEMES.size(), tcols = 4, trows = (nth + tcols - 1) / tcols;
+    float cardsH = trows * cardH + (trows - 1) * gap;
+    float h = pad + u * 1.7f + cardsH + u * 0.8f + u * 1.7f + row + u * 0.8f + u * 1.7f + row + u * 0.8f + u * 1.7f + row + u * 0.2f + u * 1.3f + pad;
     Rectangle r = beginPanel(P_VIEW, u * 25, h);
     float x = r.x + pad, iw = r.width - pad * 2, y = r.y + pad - A.pScroll;
     section("THEME", x, y);
     y += u * 1.7f;
-    float cw = (iw - gap * 3) / 4;
-    for (int i = 0; i < 4; ++i) {
-        Rectangle c{x + i * (cw + gap), y, cw, cardH};
+    float cw = (iw - gap * (tcols - 1)) / tcols;
+    for (int i = 0; i < nth; ++i) {
+        Rectangle c{x + (i % tcols) * (cw + gap), y + (i / tcols) * (cardH + gap), cw, cardH};
         const Theme& ti = THEMES[i];
         bool on = i == A.theme, hv = inR(c);
         if (hv) A.hand = true;
@@ -1644,10 +1855,10 @@ void panelView() {
         rrl(c, u * 0.6f, on ? std::max(2.0f, A.dpi * 2) : std::max(1.0f, A.dpi), on ? t.accent : al(t.dim, 130));
         labelC("Aa", c.x + c.width / 2, c.y + u * 0.3f, u * 2.2f, ST_BOLD, (int)(u * 1.5f), ti.fg);
         fill(c.x + c.width / 2 - u * 0.9f, c.y + u * 2.55f, u * 1.8f, std::max(2.0f, A.dpi * 2), ti.accent);
-        labelC(ti.name, c.x + c.width / 2, c.y + u * 2.7f, u * 1.7f, 0, (int)(u * 0.78f), ti.dim);
+        labelC(fit(ti.name, c.width - u * 0.4f, 0, (int)(u * 0.78f)), c.x + c.width / 2, c.y + u * 2.7f, u * 1.7f, 0, (int)(u * 0.78f), ti.dim);
         if (hv && A.click) { A.click = false; A.theme = i; A.dirty = true; markSave(); }
     }
-    y += cardH + u * 0.8f;
+    y += cardsH + u * 0.8f;
     section("FONT", x, y);
     y += u * 1.7f;
     bool sans = A.readFam == 1;
@@ -1901,7 +2112,7 @@ void panelHelp() {
         {"V  S  I", "View, text settings, book info"}, {"Ctrl+O", "Open file"},
         {"Drag  Double-click", "Select text / word"}, {"Ctrl+C  Ctrl+A", "Copy / select all"},
         {"+  -  0", "Text size"}, {"D  F", "Next theme / serif-sans"},
-        {"W", "Pages: single / dual / auto"}, {"Esc (in a book)", "Back to Home"}, {"Backspace  Alt+Left", "Back after following a link"}, {"/  Ctrl+F (Home)", "Search the library"}, {"M", "Pin top bar"}, {"F11", "Fullscreen (Esc leaves)"}, {"Esc", "Close menu; on Home, quit"}, {"Q", "Quit"},
+        {"W", "Pages: single / dual / auto"}, {"Esc (in a book)", "Back to Home"}, {"Ctrl+,", "Settings"}, {"Backspace  Alt+Left", "Back after following a link"}, {"/  Ctrl+F (Home)", "Search the library"}, {"M", "Pin top bar"}, {"F11", "Fullscreen (Esc leaves)"}, {"Esc", "Close menu; on Home, quit"}, {"Q", "Quit"},
     };
     int n = (int)(sizeof K / sizeof K[0]);
     float u = A.uiPx, pad = u * 1.2f, row = u * 1.85f;
@@ -2367,6 +2578,33 @@ void openLinkNow() {
 void drawModal() {
     const Theme& t = TH();
     float u = A.uiPx;
+    if (A.resetOn) {
+        fill(0, 0, A.W, A.H, Color{0, 0, 0, 110});
+        float w = std::min<float>(u * 38, A.W - u * 2), pad = u * 1.4f, iw = w - pad * 2, bh = u * 2.5f, lh = u * 1.7f;
+        char head[64];
+        snprintf(head, sizeof head, "Reset library? (%d book%s)", (int)A.saved.size(), A.saved.size() == 1 ? "" : "s");
+        auto msg = wrapText("This clears every book from epubr, with its categories, tags, series, reading position and bookmarks. Your .epub files are not deleted, and books in your Books folder are picked up again straight away. This cannot be undone.", iw, 0, A.uiPx, 6);
+        float h = pad + u * 2.6f + msg.size() * lh + u * 1.2f + bh + pad;
+        Rectangle r{(A.W - w) / 2, std::max(u, (A.H - h) / 2.4f), w, h};
+        rr(r, u * 0.9f, t.panel);
+        rrl(r, u * 0.9f, std::max(1.0f, A.dpi), al(t.dim, 90));
+        float x = r.x + pad, y = r.y + pad;
+        label(head, x, y, u * 2.6f, ST_BOLD, (int)(u * 1.2f), t.fg);
+        y += u * 2.6f;
+        for (auto& l : msg) { label(l, x, y, lh, 0, A.uiPx, t.dim); y += lh; }
+        y += u * 1.2f;
+        float bw = u * 12;
+        Color red{200, 70, 60, 255};
+        Rectangle ok{x + iw - bw, y, bw, bh}, cancel{x + iw - bw * 2 - u * 0.5f, y, bw, bh};
+        bool hok = inR(ok);
+        rr(ok, u * 0.6f, hok ? red : al(red, 225));
+        labelC("Reset library", ok.x + ok.width / 2, ok.y, ok.height, ST_BOLD, A.uiPx, WHITE);
+        if (hok) { A.hand = true; if (A.click) { A.click = false; A.resetOn = false; defer([] { resetLibrary(); }); return; } }
+        if (btnO(cancel, "Cancel")) { A.resetOn = false; A.dirty = true; return; }
+        label("Esc cancel", x, y, bh, 0, (int)(u * 0.82f), t.dim);
+        if (A.click) { A.click = false; if (!CheckCollisionPointRec(A.mouse, r)) { A.resetOn = false; A.dirty = true; } }
+        return;
+    }
     if (A.linkOn) {
         fill(0, 0, A.W, A.H, Color{0, 0, 0, 110});
         float w = std::min<float>(u * 40, A.W - u * 2), pad = u * 1.4f, iw = w - pad * 2;
@@ -2508,6 +2746,80 @@ void drawModal() {
     }
 }
 
+// ---------------------------------------------------------------- settings panel
+void panelSettings() {
+    const Theme& t = TH();
+    float u = A.uiPx, pad = u * 1.1f, bh = u * 2.4f, fh = u * 2.6f, lh = u * 1.4f;
+    float pw = std::min(u * 34, (float)A.W - u * 2), iw = pw - pad * 2;
+    int sp = (int)(u * 0.8f);
+    auto bookHint = wrapText("Every .epub in this folder is added automatically: at start, when you go Home, and when this window regains focus. Copy to Books uses it too. Pick a folder used only for books.", iw, 0, sp, 5);
+    auto themeHint = wrapText("Themes are plain text files, one per theme. Add or edit a .theme file in this folder, then press Reload.", iw, 0, sp, 3);
+    auto resetHint = wrapText("Removes every book, category, tag, series, reading position and bookmark from epubr. Your .epub files are not deleted.", iw, 0, sp, 4);
+    size_t nerr = std::min<size_t>(themeErrors.size(), 3);
+    std::string tdir = themesDir();
+    float h = pad + u * 1.7f + fh + u * 0.6f + bh + u * 0.6f + bookHint.size() * lh + u * 0.4f + bh + u * 1.0f
+            + u * 1.7f + themeHint.size() * lh + lh + u * 0.5f + bh + u * 0.5f + nerr * lh + u * 1.0f
+            + u * 1.7f + bh + u * 0.5f + resetHint.size() * lh + pad;
+    Rectangle r = beginPanel(P_SET, pw, h);
+    float x = r.x + pad, y = r.y + pad - A.pScroll;
+
+    section("BOOKS FOLDER", x, y);
+    y += u * 1.7f;
+    field(Rectangle{x, y, iw, fh}, A.setPath, 6, "Folder path, e.g. D:\\Books or ~/Library");
+    y += fh + u * 0.6f;
+    {
+        float g = u * 0.5f, w3 = (iw - g * 2) / 3;
+        bool changed = A.setPath != booksDirectory();
+        if (btnO(Rectangle{x, y, w3, bh}, "Browse...")) defer([] { browseBooksPath(); });
+        if (btnO(Rectangle{x + w3 + g, y, w3, bh}, "Use default")) defer([] { A.booksDirSetting.clear(); A.setPath = booksDirectory(); saveState(); autoScan(); toast("Using the default Books folder"); });
+        Rectangle ap{x + (w3 + g) * 2, y, w3, bh};
+        bool hv = changed && inR(ap);
+        if (changed) {
+            rr(ap, u * 0.6f, hv ? t.accent : al(t.accent, 225));
+            labelC("Apply", ap.x + ap.width / 2, ap.y, ap.height, ST_BOLD, A.uiPx, t.bg);
+            if (hv) { A.hand = true; if (A.click) { A.click = false; defer([] { applyBooksPath(); }); } }
+        }
+    }
+    y += bh + u * 0.6f;
+    for (auto& l : bookHint) { label(l, x, y, lh, 0, sp, t.dim); y += lh; }
+    y += u * 0.4f;
+    {
+        Rectangle row{x, y, iw, bh};
+        label("Include subfolders", x, y, bh, 0, A.uiPx, t.fg);
+        if (toggle(row, A.scanSub)) defer([] { A.scanSub = !A.scanSub; saveState(); autoScan(); });
+    }
+    y += bh + u * 1.0f;
+
+    section("THEMES", x, y);
+    y += u * 1.7f;
+    for (auto& l : themeHint) { label(l, x, y, lh, 0, sp, t.dim); y += lh; }
+    label(fitTail(tdir.empty() ? "(no settings folder)" : tdir, iw, 0, sp), x, y, lh, 0, sp, t.fg);
+    y += lh + u * 0.5f;
+    {
+        float g = u * 0.5f, w2 = (iw - g) / 2;
+        if (btnO(Rectangle{x, y, w2, bh}, "Open themes folder")) defer([] { openThemesFolder(); });
+        if (btnO(Rectangle{x + w2 + g, y, w2, bh}, "Reload themes")) defer([] { loadThemes(); toast(themeErrors.empty() ? "Themes reloaded" : "Themes reloaded, with problems"); A.dirty = true; });
+    }
+    y += bh + u * 0.5f;
+    for (size_t i = 0; i < nerr; ++i) { label(fit(themeErrors[i], iw, 0, sp), x, y, lh, 0, sp, Color{200, 70, 60, 255}); y += lh; }
+    y += u * 1.0f;
+
+    section("LIBRARY", x, y);
+    y += u * 1.7f;
+    {
+        Rectangle b{x, y, iw, bh};
+        bool hv = inR(b);
+        Color red{200, 70, 60, 255};
+        if (hv) { A.hand = true; rr(b, u * 0.6f, al(red, 28)); }
+        rrl(b, u * 0.6f, std::max(1.0f, A.dpi), al(red, 170));
+        labelC("Reset library...", b.x + b.width / 2, b.y, b.height, 0, A.uiPx, red);
+        if (hv && A.click) { A.click = false; defer([] { closePanel(); A.resetOn = true; A.dirty = true; }); }
+    }
+    y += bh + u * 0.5f;
+    for (auto& l : resetHint) { label(l, x, y, lh, 0, sp, t.dim); y += lh; }
+    endPanel(r, y);
+}
+
 // ---------------------------------------------------------------- render
 void render() {
     const Theme& t = TH();
@@ -2533,6 +2845,7 @@ void render() {
         case P_LIB: panelLib(); break;
         case P_INFO: if (A.book) panelInfo(); break;
         case P_HELP: panelHelp(); break;
+        case P_SET: panelSettings(); break;
         default: break;
     }
     A.block = false;
@@ -2560,6 +2873,10 @@ void onKey(int c) {
     bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
     if (c == KEY_F11 || (c == KEY_ENTER && alt)) { ToggleBorderlessWindowed(); A.full = !A.full; relayout(-1); A.dirty = true; return; }
 
+    if (A.resetOn) {  // destructive: needs a click, Enter does nothing
+        if (c == KEY_ESCAPE) { A.resetOn = false; A.dirty = true; }
+        return;
+    }
     if (A.linkOn) {
         if (c == KEY_ESCAPE) { A.linkOn = false; A.dirty = true; }
         else if (c == KEY_ENTER || c == KEY_KP_ENTER) openLinkNow();
@@ -2569,7 +2886,7 @@ void onKey(int c) {
         std::string* fs = focusStr();
         switch (c) {
             case KEY_ESCAPE: if (A.editOn) closeEdit(); else { A.focus = 0; A.dirty = true; } return;
-            case KEY_ENTER: case KEY_KP_ENTER: if (A.editOn) commitEdit(); else { A.focus = 0; A.dirty = true; } return;
+            case KEY_ENTER: case KEY_KP_ENTER: if (A.editOn) commitEdit(); else if (A.focus == 6) { A.focus = 0; applyBooksPath(); } else { A.focus = 0; A.dirty = true; } return;
             case KEY_TAB: if (A.editOn) { A.focus = 2 + ((A.focus - 2 + (shift ? 3 : 1)) % 4); A.dirty = true; } return;
             case KEY_BACKSPACE: if (fs) { utf8Pop(*fs); A.dirty = true; } return;
             case KEY_V:
@@ -2611,6 +2928,7 @@ void onKey(int c) {
             case KEY_F: if (A.book) openPanel(P_FIND); else { A.focus = 1; A.dirty = true; } break;
             case KEY_O: defer([] { openDialog(); }); break;
             case KEY_B: addMark(); break;
+            case KEY_COMMA: togglePanel(P_SET); break;
             case KEY_EQUAL: case KEY_KP_ADD: changeSize(A.fontPt + 1); break;
             case KEY_MINUS: case KEY_KP_SUBTRACT: changeSize(A.fontPt - 1); break;
             case KEY_ZERO: case KEY_KP_0: changeSize(20); break;
@@ -2630,7 +2948,7 @@ void onKey(int c) {
     }
     if (c == KEY_Q) { A.running = false; return; }
     if (c == KEY_F1 || (c == KEY_SLASH && shift) || c == KEY_H) { togglePanel(P_HELP); return; }
-    if (c == KEY_D) { A.theme = (A.theme + 1) % 4; A.dirty = true; saveState(); return; }
+    if (c == KEY_D) { A.theme = (A.theme + 1) % (int)THEMES.size(); A.dirty = true; saveState(); return; }
     if (c == KEY_F) { if (A.fonts.toggleFamily()) { relayout(-1); saveState(); } return; }
     if (c == KEY_EQUAL || c == KEY_KP_ADD) { changeSize(A.fontPt + 1); return; }
     if (c == KEY_MINUS || c == KEY_KP_SUBTRACT) { changeSize(A.fontPt - 1); return; }
@@ -2757,7 +3075,7 @@ void onMouse(double now) {
     bool onBar = A.barT > 0.5f && m.y < barH();
 
     Vector2 wheel = GetMouseWheelMoveV();
-    if (wheel.y != 0 && !A.linkOn) {
+    if (wheel.y != 0 && !A.linkOn && !A.resetOn) {
         if (A.panel == P_TOC && A.book && m.x < tocPanelW()) { A.tocScroll -= wheel.y * u * 3; tocClamp(); A.dirty = true; }
         else if (A.panel != P_NONE && A.panel != P_TOC && CheckCollisionPointRec(m, A.pRect)) {
             A.pScroll = std::clamp(A.pScroll - wheel.y * u * 2.5f, 0.0f, std::max(0.0f, A.pContentH - A.pRect.height));
@@ -2772,7 +3090,7 @@ void onMouse(double now) {
 
     if (pressed) {
         A.pressLink = -1;
-        if (A.linkOn) { A.click = true; A.dirty = true; }
+        if (A.linkOn || A.resetOn) { A.click = true; A.dirty = true; }
         else if (onBar) { A.click = true; A.dirty = true; }
         else if (A.panel == P_TOC && A.book) {
             if (m.x > tocPanelW()) closePanel();
@@ -2815,7 +3133,7 @@ void onMouse(double now) {
         }
     }
     if (moved) {
-        bool live = A.book && A.panel == P_NONE && !onBar && !A.linkOn && m.y < A.viewH;
+        bool live = A.book && A.panel == P_NONE && !onBar && !A.linkOn && !A.resetOn && m.y < A.viewH;
         bool ot = live && valid(hitPos(m, 0));
         int ol = live ? linkAt(m) : -1;
         if (ot != A.overText || ol != A.overLink) A.dirty = true;  // cursor changes show on the next frame
@@ -2860,7 +3178,7 @@ int main(int argc, char** argv) {
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
     InitWindow(shotW > 0 ? shotW : 900, shotH > 0 ? shotH : 1000, "epubr");
     SetExitKey(KEY_NULL);
-    SetWindowMinSize(560, 400);
+    SetWindowMinSize(640, 400);
     {
         Image ic = LoadImageFromMemory(".png", ICON_PNG, (int)sizeof ICON_PNG);
         if (ic.data) {
@@ -2877,6 +3195,7 @@ int main(int argc, char** argv) {
         CloseWindow();
         return 1;
     }
+    loadThemes();
     loadState();
     autoScan();
     if (!A.shotPath.empty()) while (!A.importQ.empty()) pumpImport();
@@ -2902,11 +3221,11 @@ int main(int argc, char** argv) {
             A.selA = Pos{4, 0}; A.selB = Pos{26, 3}; A.selActive = true; A.chipScroll = A.scroll;
             A.chipPos = Vector2{A.left + A.colW * 0.5f, 300};
         }
-        static const char* NAMES[] = {"", "toc", "goto", "find", "view", "text", "lib", "info", "help"};
+        static const char* NAMES[] = {"", "toc", "goto", "find", "view", "text", "lib", "info", "help", "settings"};
         for (int p = 1; p < P_COUNT; ++p) if (shotPanel == NAMES[p]) {
             A.barT = 1;
             // anchor positions come from the first bar draw; render once off-screen to fill them
-            A.anchor[p] = A.W * (p == P_VIEW || p == P_TEXT || p == P_INFO ? 0.75f : 0.2f);
+            A.anchor[p] = A.W * (p == P_VIEW || p == P_TEXT || p == P_INFO || p == P_SET ? 0.75f : 0.2f);
             openPanel((Panel)p);
         }
         if (A.pinBar || !A.book) A.barT = 1;
@@ -2960,7 +3279,7 @@ int main(int argc, char** argv) {
         if (!A.book) pumpImport();
         {  // new files in the Books folder: look again when the window comes back into focus
             bool f = IsWindowFocused();
-            if (f && !hadFocus && !A.book) autoScan();
+            if (f && !hadFocus) { loadThemes(); A.dirty = true; if (!A.book) autoScan(); }  // pick up edited theme files and new books
             hadFocus = f;
         }
 

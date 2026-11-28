@@ -1,0 +1,10 @@
+# epubr theme. Edit the colours, or copy this file to make your own, then press Reload in Settings.
+# Colours are #RRGGBB (also #RGB or r,g,b). Only background and text are required.
+# dim = secondary text and borders, accent = links, buttons and highlights, panel = bars and menus.
+# Themes are listed in file name order. Delete a file to remove its theme.
+name = Rosé Pine
+background = #191724
+text = #E0DEF4
+dim = #6E6A86
+accent = #C4A7E7
+panel = #1F1D2E
