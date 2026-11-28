@@ -90,7 +90,7 @@ int Epub::spineIndex(const std::string& path) const {
     return -1;
 }
 
-bool Epub::load(const char* path, std::string& err) {
+bool Epub::load(const char* path, std::string& err, bool metaOnly) {
     fp_ = fopenUtf8(path);
     if (!fp_) { err = "Cannot open file"; return false; }
     memset(&zip_, 0, sizeof zip_);
@@ -119,6 +119,8 @@ bool Epub::load(const char* path, std::string& err) {
         Lexer lx(opf); Tok t;
         bool inMeta = false, inTitle = false;
         std::string* fld = nullptr;
+        std::string coverId, collId, posText;
+        std::string* posFld = nullptr;
         while (lx.next(t)) {
             if (t.type == Tok::OPEN) {
                 if (t.name == "metadata") inMeta = true;
@@ -126,25 +128,49 @@ bool Epub::load(const char* path, std::string& err) {
                 else if (inMeta && t.name == "creator" && author.empty()) fld = &author;
                 else if (inMeta && t.name == "publisher" && publisher.empty()) fld = &publisher;
                 else if (inMeta && t.name == "language" && language.empty()) fld = &language;
-                else if (t.name == "item") {
+                else if (inMeta && t.name == "meta") {
+                    auto *n = t.get("name"), *c = t.get("content"), *pr = t.get("property"), *rf = t.get("refines");
+                    if (n && c && *n == "cover") coverId = *c;
+                    else if (n && c && *n == "calibre:series" && series.empty()) series = *c;
+                    else if (n && c && *n == "calibre:series_index") seriesNo = (float)atof(c->c_str());
+                    else if (pr && *pr == "belongs-to-collection" && series.empty() && !t.selfClose) {
+                        fld = &series;
+                        if (auto* id = t.get("id")) collId = *id;
+                    } else if (pr && *pr == "group-position" && rf && !t.selfClose && posText.empty()) posFld = &posText;
+                } else if (t.name == "item") {
                     auto *id = t.get("id"), *href = t.get("href");
                     if (id && href) {
                         auto* pr = t.get("properties");
                         manifest[*id] = {resolvePath(opfDir, *href), pr ? *pr : ""};
                         if (pr && pr->find("nav") != std::string::npos) navPath = manifest[*id].href;
+                        if (pr && pr->find("cover-image") != std::string::npos) coverPath = manifest[*id].href;
                     }
                 } else if (t.name == "spine") { if (auto* a = t.get("toc")) tocId = *a; }
                 else if (t.name == "itemref") { if (auto* a = t.get("idref")) ids.push_back(*a); }
             } else if (t.type == Tok::TEXT && inTitle) title += decodeEntities(t.text);
             else if (t.type == Tok::TEXT && fld) *fld += decodeEntities(t.text);
+            else if (t.type == Tok::TEXT && posFld) *posFld += decodeEntities(t.text);
             else if (t.type == Tok::CLOSE) {
                 if (t.name == "title") inTitle = false;
                 if (t.name == "creator" || t.name == "publisher" || t.name == "language") fld = nullptr;
+                if (t.name == "meta") { fld = nullptr; posFld = nullptr; }
                 if (t.name == "metadata") inMeta = false;
             }
         }
         title = squash(title); author = squash(author); publisher = squash(publisher); language = squash(language);
+        series = squash(series);
+        if (seriesNo <= 0 && !posText.empty()) seriesNo = (float)atof(posText.c_str());
+        if (coverPath.empty() && !coverId.empty() && manifest.count(coverId)) coverPath = manifest[coverId].href;
+        if (coverPath.empty())  // fallback: an image item whose id says "cover"
+            for (auto& kv : manifest) {
+                std::string id = kv.first, h = kv.second.href;
+                for (auto& c : id) c = (char)tolower((unsigned char)c);
+                for (auto& c : h) c = (char)tolower((unsigned char)c);
+                auto ends = [&](const char* e) { size_t n = strlen(e); return h.size() > n && h.compare(h.size() - n, n, e) == 0; };
+                if ((ends(".jpg") || ends(".jpeg") || ends(".png")) && id.find("cover") != std::string::npos) { coverPath = kv.second.href; break; }
+            }
     }
+    if (metaOnly) { if (title.empty()) title = "Untitled"; return true; }
 
     for (auto& id : ids) {
         auto it = manifest.find(id);

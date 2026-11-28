@@ -13,7 +13,8 @@ struct TocEntry {
 };
 
 struct Epub {
-    std::string title, author, publisher, language;
+    std::string title, author, publisher, language, coverPath, series;
+    float seriesNo = 0;                 // position in series, 0 if unknown
     std::vector<std::string> spine;     // zip paths in reading order
     std::vector<double> sizes;          // uncompressed bytes per spine item
     std::vector<TocEntry> toc;
@@ -23,7 +24,7 @@ struct Epub {
     Epub& operator=(const Epub&) = delete;
     ~Epub();
 
-    bool load(const char* path, std::string& err);
+    bool load(const char* path, std::string& err, bool metaOnly = false);  // metaOnly: stop after metadata + cover
     bool read(const std::string& name, std::string& out);
 
 private:

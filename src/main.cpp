@@ -44,7 +44,14 @@ bool operator<(const Pos& a, const Pos& b) { return a.w < b.w || (a.w == b.w && 
 struct Range { Pos a, b; };
 
 struct Mark { std::string path; int chap; float frac; std::string label; };
-struct Recent { std::string path, title; int chap; float frac, prog; };
+struct Recent {
+    std::string path, title;
+    int chap; float frac, prog;
+    std::string author{}, cat{}, tags{}, series{};  // tags: comma separated
+    float seriesNo = 0;
+    long long last = 0, added = 0;          // unix time last read / added to library
+};
+struct CoverTex { Texture2D t{}; unsigned long long used = 0; };
 struct TextMap { std::string txt; std::vector<uint32_t> woff; std::vector<int> wline; bool valid = false; };
 
 struct App {
@@ -110,6 +117,25 @@ struct App {
     std::string statePath, shotPath;
     std::vector<Recent> saved;
     std::vector<Mark> marks;
+
+    // home screen
+    std::string hsQuery, hVal;      // search text; selected chip value ("" = all)
+    int hDim = 0;                   // browse by: 0 status, 1 category, 2 tag, 3 series
+    int sortMode = 0;               // 0 recent, 1 added, 2 title, 3 author, 4 progress
+    int focus = 0;                  // text field with keyboard focus: 1 search, 2..5 organize fields
+    bool swallowSlash = false, focusSet = false, pressed = false, rclick = false, block = false;
+    float hScroll = 0, hContentH = 0;
+    bool menuOn = false, editOn = false;
+    int menuMode = 0;
+    std::string menuPath, editPath, edCat, edTags, edSeries, edNo;
+    Vector2 menuPos{0, 0};
+    std::unordered_map<std::string, CoverTex> covers;
+    unsigned long long frame = 0;
+    double coverT0 = 0, coverBudget = 0.008;
+    bool coverPending = false;
+    std::vector<std::string> importQ;
+    int importAdded = 0;
+    bool modalOn() const { return menuOn || editOn; }
 } A;
 
 const Theme& TH() { return THEMES[A.theme]; }
@@ -222,11 +248,19 @@ bool loadIniState(const std::string& path) {
     A.colIdx = std::clamp(num("column_width", 1), 0, 2);
     A.justify = num("justify", 1) != 0; A.smooth = num("smooth_scroll", 1) != 0;
     A.pinBar = num("pin_toolbar", 0) != 0; A.dualMode = std::clamp(num("page_layout", 2), 0, 2);
-    int rc = std::clamp(num("recent_count", 0), 0, 100);
+    A.sortMode = std::clamp(num("home_sort", 0), 0, 4);
+    int rc = std::clamp(num("recent_count", 0), 0, 20000);
     int mc = std::clamp(num("bookmark_count", 0), 0, 10000);
     for (int i = 0; i < rc; ++i) {
         std::string sec = "recent." + std::to_string(i), pathv = hexDecode(iniGet(ini, sec, "path"));
-        if (!pathv.empty()) A.saved.push_back(Recent{pathv, iniUnescape(iniGet(ini, sec, "title")), atoi(iniGet(ini, sec, "chapter", "0").c_str()), (float)atof(iniGet(ini, sec, "fraction", "0").c_str()), (float)atof(iniGet(ini, sec, "progress", "0").c_str())});
+        if (!pathv.empty()) {
+            Recent r{pathv, iniUnescape(iniGet(ini, sec, "title")), atoi(iniGet(ini, sec, "chapter", "0").c_str()), (float)atof(iniGet(ini, sec, "fraction", "0").c_str()), (float)atof(iniGet(ini, sec, "progress", "0").c_str())};
+            r.author = iniUnescape(iniGet(ini, sec, "author")); r.cat = iniUnescape(iniGet(ini, sec, "category"));
+            r.tags = iniUnescape(iniGet(ini, sec, "tags")); r.series = iniUnescape(iniGet(ini, sec, "series"));
+            r.seriesNo = (float)atof(iniGet(ini, sec, "series_index", "0").c_str());
+            r.last = atoll(iniGet(ini, sec, "last_read", "0").c_str()); r.added = atoll(iniGet(ini, sec, "added", "0").c_str());
+            A.saved.push_back(r);
+        }
     }
     for (int i = 0; i < mc; ++i) {
         std::string sec = "bookmark." + std::to_string(i), pathv = hexDecode(iniGet(ini, sec, "path"));
@@ -250,12 +284,14 @@ std::string serializeState() {
     out << "[settings]\n" << "font_size=" << A.fontPt << "\ntheme=" << A.theme << "\nsans=" << (A.fonts.isSans() ? 1 : 0)
         << "\nline_spacing=" << std::fixed << std::setprecision(2) << A.spacing << "\ncolumn_width=" << A.colIdx
         << "\njustify=" << (A.justify ? 1 : 0) << "\nsmooth_scroll=" << (A.smooth ? 1 : 0)
-        << "\npin_toolbar=" << (A.pinBar ? 1 : 0) << "\npage_layout=" << A.dualMode
+        << "\npin_toolbar=" << (A.pinBar ? 1 : 0) << "\npage_layout=" << A.dualMode << "\nhome_sort=" << A.sortMode
         << "\nrecent_count=" << A.saved.size() << "\nbookmark_count=" << A.marks.size() << "\n";
     out << std::setprecision(7);
     for (size_t i = 0; i < A.saved.size(); ++i) {
         const auto& e = A.saved[i]; out << "\n[recent." << i << "]\npath=" << hexEncode(e.path) << "\ntitle=" << iniEscape(e.title)
-            << "\nchapter=" << e.chap << "\nfraction=" << e.frac << "\nprogress=" << e.prog << "\n";
+            << "\nchapter=" << e.chap << "\nfraction=" << e.frac << "\nprogress=" << e.prog
+            << "\nauthor=" << iniEscape(e.author) << "\ncategory=" << iniEscape(e.cat) << "\ntags=" << iniEscape(e.tags)
+            << "\nseries=" << iniEscape(e.series) << "\nseries_index=" << e.seriesNo << "\nlast_read=" << e.last << "\nadded=" << e.added << "\n";
     }
     for (size_t i = 0; i < A.marks.size(); ++i) {
         const auto& m = A.marks[i]; out << "\n[bookmark." << i << "]\npath=" << hexEncode(m.path) << "\nlabel=" << iniEscape(m.label)
@@ -267,9 +303,15 @@ void saveState() {
     if (A.statePath.empty()) return;
     if (A.book) {
         float frac = A.lay.height > 0 ? A.scroll / A.lay.height : 0;
-        A.saved.erase(std::remove_if(A.saved.begin(), A.saved.end(), [](const Recent& e) { return e.path == A.bookPath; }), A.saved.end());
-        A.saved.insert(A.saved.begin(), Recent{A.bookPath, A.book->title, A.chap, frac, progress()});
-        if (A.saved.size() > 100) A.saved.resize(100);
+        Recent* e = nullptr;
+        for (auto& r : A.saved) if (r.path == A.bookPath) { e = &r; break; }
+        if (!e) {
+            A.saved.push_back(Recent{A.bookPath, A.book->title, A.chap, frac, progress()});
+            e = &A.saved.back();
+            e->added = e->last = (long long)time(nullptr);
+        }
+        e->title = A.book->title; e->chap = A.chap; e->frac = frac; e->prog = progress();
+        if (!A.book->author.empty()) e->author = A.book->author;
     }
     std::string data = serializeState(), old;
     { std::ifstream in(A.statePath, std::ios::binary); if (in) { std::ostringstream ss; ss << in.rdbuf(); old = ss.str(); } }
@@ -469,12 +511,27 @@ bool openBook(const std::string& argPath) {
     for (double s : A.book->sizes) { A.cum.push_back(A.total); A.total += s; }
     int ch = 0;
     float frac = 0;
-    for (auto& e : A.saved) if (e.path == path) { ch = e.chap; frac = e.frac; break; }
+    {
+        long long now = (long long)time(nullptr);
+        Recent* e = nullptr;
+        for (auto& r : A.saved) if (r.path == path) { e = &r; break; }
+        if (!e) {
+            A.saved.push_back(Recent{path, A.book->title, 0, 0.0f, 0.0f});
+            e = &A.saved.back();
+            e->added = now;
+            e->series = A.book->series; e->seriesNo = A.book->seriesNo;
+        }
+        if (!A.book->author.empty()) e->author = A.book->author;
+        e->last = now;
+        ch = e->chap; frac = e->frac;
+    }
+    A.focus = 0; A.menuOn = A.editOn = false;
     closePanel();
     A.findQ.clear();
     A.lay.height = 0;
     SetWindowTitle((A.book->title + " - epubr").c_str());
     openChapter(ch, frac);
+    saveState();
     return true;
 }
 
@@ -552,6 +609,175 @@ void restoreBackup() {
     else { A.dirty = true; toast("Backup restored"); }
     saveState();
     toast("Backup restored");
+}
+
+// ---------------------------------------------------------------- library logic
+std::string lc(std::string s) { for (auto& c : s) c = (char)std::tolower((unsigned char)c); return s; }
+std::string trim(const std::string& s) {
+    size_t a = s.find_first_not_of(" \t"), b = s.find_last_not_of(" \t");
+    return a == std::string::npos ? "" : s.substr(a, b - a + 1);
+}
+void utf8Pop(std::string& s) {
+    if (s.empty()) return;
+    size_t n = s.size() - 1;
+    while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) --n;
+    s.erase(n);
+}
+Recent* findRec(const std::string& p) { for (auto& e : A.saved) if (e.path == p) return &e; return nullptr; }
+int statusOf(const Recent& e) { return e.prog >= 0.97f ? 2 : (e.prog > 0.004f || e.chap > 0 || e.frac > 0.01f) ? 1 : 0; }
+std::vector<std::string> splitTags(const std::string& t) {
+    std::vector<std::string> v;
+    std::stringstream ss(t);
+    std::string x;
+    while (std::getline(ss, x, ',')) { x = trim(x); if (!x.empty() && std::find(v.begin(), v.end(), x) == v.end()) v.push_back(x); }
+    return v;
+}
+std::string joinTags(const std::vector<std::string>& v) {
+    std::string o;
+    for (auto& x : v) { if (!o.empty()) o += ", "; o += x; }
+    return o;
+}
+bool hasTag(const Recent& e, const std::string& tag) {
+    for (auto& x : splitTags(e.tags)) if (lc(x) == lc(tag)) return true;
+    return false;
+}
+// distinct values for a browse dimension (1 category, 2 tag, 3 series), sorted
+std::vector<std::string> valuesOf(int dim) {
+    std::vector<std::string> v;
+    auto add = [&](const std::string& x) {
+        if (x.empty()) return;
+        for (auto& y : v) if (lc(y) == lc(x)) return;
+        v.push_back(x);
+    };
+    for (auto& e : A.saved) {
+        if (dim == 1) add(e.cat);
+        else if (dim == 2) for (auto& t : splitTags(e.tags)) add(t);
+        else if (dim == 3) add(e.series);
+    }
+    std::sort(v.begin(), v.end(), [](const std::string& a, const std::string& b) { return lc(a) < lc(b); });
+    return v;
+}
+bool matchesFilter(const Recent& e, const std::string& q) {
+    const std::string& f = A.hVal;
+    if (!f.empty()) {
+        if (A.hDim == 0) { int st = statusOf(e); if ((f == "#reading" && st != 1) || (f == "#unread" && st != 0) || (f == "#finished" && st != 2)) return false; }
+        else if (A.hDim == 1) { if (f == "#none" ? !e.cat.empty() : lc(e.cat) != lc(f)) return false; }
+        else if (A.hDim == 2) { if (f == "#none" ? !e.tags.empty() : !hasTag(e, f)) return false; }
+        else if (A.hDim == 3) { if (f == "#none" ? !e.series.empty() : lc(e.series) != lc(f)) return false; }
+    }
+    return q.empty() || lc(e.title + "\n" + e.author + "\n" + e.cat + "\n" + e.tags + "\n" + e.series).find(q) != std::string::npos;
+}
+void fixFilter() {  // a chip whose books are gone falls back to All
+    if (A.hVal.empty() || A.hVal[0] == '#') return;
+    auto v = valuesOf(A.hDim);
+    for (auto& x : v) if (lc(x) == lc(A.hVal)) return;
+    A.hVal.clear();
+}
+std::string absPath(const std::string& p) {
+    char buf[4096];
+#ifdef _WIN32
+    if (_fullpath(buf, p.c_str(), sizeof buf)) return buf;
+#else
+    if (realpath(p.c_str(), buf)) return buf;
+#endif
+    return p;
+}
+void goHome() {
+    if (!A.book) return;
+    saveState();
+    closePanel();
+    clearSel();
+    clearImages();
+    A.matches.clear(); A.findQ.clear(); A.curMatch = -1;
+    A.book.reset();
+    A.bookPath.clear();
+    A.cum.clear();
+    A.doc = Chapter();
+    A.lay = Layout();
+    A.pageTops.clear();
+    A.maxScroll = A.scroll = A.target = 0;
+    SetWindowTitle("epubr");
+    A.dirty = true;
+}
+void addFolder(const std::string& dir) {
+    FilePathList fl = LoadDirectoryFilesEx(dir.c_str(), ".epub", true);
+    for (unsigned i = 0; i < fl.count; ++i) A.importQ.push_back(fl.paths[i]);
+    unsigned n = fl.count;
+    UnloadDirectoryFiles(fl);
+    if (n == 0) toast("No .epub files found");
+    A.dirty = true;
+}
+void folderDialog() {
+    std::string err, p = pickFolder(err);
+    if (!p.empty()) addFolder(p);
+    else if (!err.empty()) toast(err);
+    A.dirty = true;
+}
+void pumpImport() {  // a few ms per frame so a big folder never freezes the window
+    if (A.importQ.empty()) return;
+    double t0 = GetTime();
+    long long now = (long long)time(nullptr);
+    while (!A.importQ.empty() && GetTime() - t0 < 0.006) {
+        std::string p = absPath(A.importQ.back());
+        A.importQ.pop_back();
+        if (findRec(p)) continue;
+        Epub ep;
+        std::string err;
+        if (!ep.load(p.c_str(), err, true)) continue;
+        Recent r{p, ep.title == "Untitled" ? baseName(p) : ep.title, 0, 0.0f, 0.0f};
+        r.author = ep.author; r.series = ep.series; r.seriesNo = ep.seriesNo; r.added = now;
+        A.saved.push_back(r);
+        ++A.importAdded;
+    }
+    if (A.importQ.empty()) {
+        char b[64];
+        snprintf(b, sizeof b, "Added %d book%s", A.importAdded, A.importAdded == 1 ? "" : "s");
+        toast(A.importAdded ? b : "Those books are already in your library");
+        A.importAdded = 0;
+        saveState();
+    }
+    A.dirty = true;
+}
+void removeBook(const std::string& p) {
+    A.saved.erase(std::remove_if(A.saved.begin(), A.saved.end(), [&](const Recent& e) { return e.path == p; }), A.saved.end());
+    A.marks.erase(std::remove_if(A.marks.begin(), A.marks.end(), [&](const Mark& m) { return m.path == p; }), A.marks.end());
+    auto it = A.covers.find(p);
+    if (it != A.covers.end()) { if (it->second.t.id) UnloadTexture(it->second.t); A.covers.erase(it); }
+    fixFilter();
+    saveState();
+    A.dirty = true;
+}
+void closeMenu() { A.menuOn = false; A.menuMode = 0; A.dirty = true; }
+void openMenuFor(const std::string& p, Vector2 at) { closePanel(); A.focus = 0; A.menuOn = true; A.menuMode = 0; A.menuPath = p; A.menuPos = at; A.dirty = true; }
+void openEdit(const std::string& p) {
+    Recent* e = findRec(p);
+    if (!e) return;
+    closePanel();
+    A.menuOn = false;
+    A.editOn = true; A.editPath = p;
+    A.edCat = e->cat; A.edTags = e->tags; A.edSeries = e->series;
+    char b[32] = "";
+    if (e->seriesNo > 0) snprintf(b, sizeof b, "%g", e->seriesNo);
+    A.edNo = b;
+    A.focus = 2;
+    A.dirty = true;
+}
+void closeEdit() { A.editOn = false; A.focus = 0; A.dirty = true; }
+void commitEdit() {
+    if (Recent* e = findRec(A.editPath)) {
+        e->cat = trim(A.edCat);
+        e->tags = joinTags(splitTags(A.edTags));
+        e->series = trim(A.edSeries);
+        e->seriesNo = e->series.empty() ? 0.0f : (float)atof(A.edNo.c_str());
+        saveState();
+        toast("Saved");
+    }
+    closeEdit();
+    fixFilter();
+}
+std::string* focusStr() {
+    switch (A.focus) { case 1: return &A.hsQuery; case 2: return &A.edCat; case 3: return &A.edTags; case 4: return &A.edSeries; case 5: return &A.edNo; }
+    return nullptr;
 }
 
 void scrollBy(float d) {
@@ -957,7 +1183,7 @@ std::string fmtBytes(long long b) {
 }
 
 // ---------------------------------------------------------------- widgets (immediate mode)
-bool inR(Rectangle r) { return CheckCollisionPointRec(A.mouse, r) && CheckCollisionPointRec(A.mouse, A.clipR); }
+bool inR(Rectangle r) { return !A.block && CheckCollisionPointRec(A.mouse, r) && CheckCollisionPointRec(A.mouse, A.clipR); }
 
 bool btnBase(Rectangle r, const std::string& s, bool active, bool outline, int px, bool rep = false) {
     const Theme& t = TH();
@@ -1463,13 +1689,23 @@ void panelLib() {
     float u = A.uiPx, pad = u * 1.1f, row = u * 2.3f, bh = u * 2.4f;
     std::vector<int> mi;
     for (size_t i = 0; i < A.marks.size(); ++i) if (A.book && A.marks[i].path == A.bookPath) mi.push_back((int)i);
-    size_t nRec = std::min<size_t>(A.saved.size(), 8);
-    float h = pad + bh + u * 0.7f + row * (A.book ? 2.0f : 1.0f) + u * 0.9f;
+    std::vector<int> rec;
+    for (size_t i = 0; i < A.saved.size(); ++i) if (A.saved[i].last > 0) rec.push_back((int)i);
+    std::sort(rec.begin(), rec.end(), [](int a, int b) { return A.saved[a].last > A.saved[b].last; });
+    if (rec.size() > 8) rec.resize(8);
+    size_t nRec = rec.size();
+    float h = pad + (A.book ? bh + u * 0.5f : 0.0f) + bh + u * 0.7f + row * (A.book ? 2.0f : 1.0f) + u * 0.9f;
     if (A.book) h += row + u * 0.5f + u * 1.7f + bh + u * 0.4f + std::max<size_t>(1, mi.size()) * row + u * 0.9f;
     h += u * 1.7f + std::max<size_t>(1, nRec) * row + pad;
     Rectangle r = beginPanel(P_LIB, u * 26, h);
     float x = r.x + pad, iw = r.width - pad * 2, y = r.y + pad - A.pScroll;
 
+    if (A.book) {
+        rr(Rectangle{x, y, iw, bh}, u * 0.6f, inR(Rectangle{x, y, iw, bh}) ? t.accent : al(t.accent, 225));
+        labelC("Home  -  recent books and categories    Esc", x + iw / 2, y, bh, ST_BOLD, A.uiPx, t.bg);
+        if (inR(Rectangle{x, y, iw, bh})) { A.hand = true; if (A.click) { A.click = false; defer([] { goHome(); }); } }
+        y += bh + u * 0.5f;
+    }
     if (btnO(Rectangle{x, y, iw, bh}, "Open file...    Ctrl+O")) { defer([] { closePanel(); openDialog(); }); }
     y += bh + u * 0.65f;
     float gap = u * 0.35f, half = (iw - gap) / 2;
@@ -1512,9 +1748,9 @@ void panelLib() {
 
     section("RECENT BOOKS", x, y);
     y += u * 1.7f;
-    if (A.saved.empty()) { label("Nothing yet", x + u * 0.4f, y, row, 0, A.uiPx, t.dim); y += row; }
+    if (rec.empty()) { label("Nothing yet", x + u * 0.4f, y, row, 0, A.uiPx, t.dim); y += row; }
     for (size_t i = 0; i < nRec; ++i) {
-        const Recent& e = A.saved[i];
+        const Recent& e = A.saved[rec[i]];
         Rectangle rr_{x, y, iw, row};
         bool hv = inR(rr_), cur = A.book && e.path == A.bookPath;
         if (hv) { A.hand = true; rr(rr_, u * 0.4f, al(t.fg, 18)); }
@@ -1564,7 +1800,7 @@ void panelHelp() {
         {"V  S  I", "View, text settings, book info"}, {"Ctrl+O", "Open file"},
         {"Drag  Double-click", "Select text / word"}, {"Ctrl+C  Ctrl+A", "Copy / select all"},
         {"+  -  0", "Text size"}, {"D  F", "Next theme / serif-sans"},
-        {"W", "Pages: single / dual / auto"}, {"M", "Pin top bar"}, {"F11", "Fullscreen (Esc leaves)"}, {"Esc", "Close menu, then quit"}, {"Q", "Quit"},
+        {"W", "Pages: single / dual / auto"}, {"Esc (in a book)", "Back to Home"}, {"/  Ctrl+F (Home)", "Search the library"}, {"M", "Pin top bar"}, {"F11", "Fullscreen (Esc leaves)"}, {"Esc", "Close menu; on Home, quit"}, {"Q", "Quit"},
     };
     int n = (int)(sizeof K / sizeof K[0]);
     float u = A.uiPx, pad = u * 1.2f, row = u * 1.85f;
@@ -1588,7 +1824,7 @@ void drawEmpty() {
                        Rectangle{(A.W - s) / 2, cy - u * 9.5f, s, s}, Vector2{0, 0}, 0, WHITE);
     }
     labelC("epubr", A.W / 2.0f, cy - u * 2.2f, u * 3, ST_BOLD, (int)(u * 2.2f), t.fg);
-    labelC("Drop an .epub file here, or", A.W / 2.0f, cy + u * 0.6f, u * 2, 0, A.uiPx, t.dim);
+    labelC("Drop an .epub file or a folder here, or", A.W / 2.0f, cy + u * 0.6f, u * 2, 0, A.uiPx, t.dim);
     float bw = u * 12, bh = u * 2.8f;
     Rectangle b{(A.W - bw) / 2, cy + u * 3.0f, bw, bh};
     bool hv = inR(b);
@@ -1596,7 +1832,9 @@ void drawEmpty() {
     rr(b, u * 0.7f, hv ? t.accent : al(t.accent, 230));
     labelC("Open book...", b.x + b.width / 2, b.y, b.height, ST_BOLD, A.uiPx, t.bg);
     if (hv && A.click) { A.click = false; defer([] { openDialog(); }); }
-    float y = b.y + bh + u * 2.4f;
+    Rectangle b2{(A.W - bw) / 2, b.y + bh + u * 0.8f, bw, bh};
+    if (btnO(b2, "Add folder...")) defer([] { folderDialog(); });
+    float y = b2.y + bh + u * 2.4f;
     if (!A.saved.empty()) {
         labelC("RECENT", A.W / 2.0f, y, u * 1.6f, ST_BOLD, (int)(u * 0.8f), t.dim);
         y += u * 1.9f;
@@ -1613,15 +1851,522 @@ void drawEmpty() {
     if (!A.err.empty()) labelC(fit(A.err, A.W - u * 2, 0, A.uiPx), A.W / 2.0f, A.H - u * 4, u * 2, 0, A.uiPx, t.accent);
 }
 
+// ---------------------------------------------------------------- home screen
+std::vector<std::string> wrapText(const std::string& s, float maxW, int st, int px, int maxLines) {
+    std::vector<std::string> lines;
+    std::string cur, word;
+    std::stringstream ss(s);
+    while (ss >> word) {
+        std::string test = cur.empty() ? word : cur + " " + word;
+        if (textW(test, st, px) <= maxW) cur = test;
+        else {
+            if (!cur.empty()) lines.push_back(cur);
+            cur = fit(word, maxW, st, px);
+        }
+    }
+    if (!cur.empty()) lines.push_back(cur);
+    if ((int)lines.size() > maxLines) {
+        lines.resize(maxLines);
+        std::string& l = lines.back();
+        while (!l.empty() && textW(l + "\xE2\x80\xA6", st, px) > maxW) utf8Pop(l);
+        l += "\xE2\x80\xA6";
+    }
+    return lines;
+}
+
+std::string agoText(long long t) {
+    if (t <= 0) return "";
+    long long d = ((long long)time(nullptr) - t) / 86400;
+    if (d <= 0) return "today";
+    if (d == 1) return "yesterday";
+    if (d < 60) return std::to_string(d) + " days ago";
+    return std::to_string(d / 30) + " months ago";
+}
+
+std::string seriesText(const Recent& e) {
+    if (e.series.empty()) return "";
+    char b[24] = "";
+    if (e.seriesNo > 0) snprintf(b, sizeof b, "  #%g", e.seriesNo);
+    return e.series + b;
+}
+
+const Texture2D* coverTex(Recent& e) {
+    auto it = A.covers.find(e.path);
+    if (it != A.covers.end()) { it->second.used = A.frame; return it->second.t.id ? &it->second.t : nullptr; }
+    if (GetTime() - A.coverT0 > A.coverBudget) { A.coverPending = true; return nullptr; }  // spread loads over frames
+    Texture2D t{};
+    Epub ep;
+    std::string err;
+    if (ep.load(e.path.c_str(), err, true)) {
+        if (e.author.empty()) e.author = ep.author;       // fill in older library entries
+        if (e.series.empty() && !ep.series.empty() && e.added == 0) { e.series = ep.series; e.seriesNo = ep.seriesNo; }
+        std::string d;
+        if (!ep.coverPath.empty() && ep.read(ep.coverPath, d) && !d.empty()) {
+            size_t dot = ep.coverPath.rfind('.');
+            std::string ext = dot == std::string::npos ? ".jpg" : lc(ep.coverPath.substr(dot));
+            Image im = LoadImageFromMemory(ext.c_str(), (const unsigned char*)d.data(), (int)d.size());
+            if (im.data) {
+                if (im.height > 420) ImageResize(&im, std::max(1, im.width * 420 / im.height), 420);
+                t = LoadTextureFromImage(im);
+                if (t.id) SetTextureFilter(t, TEXTURE_FILTER_BILINEAR);
+                UnloadImage(im);
+            }
+        }
+    }
+    CoverTex& c = A.covers[e.path];
+    c.t = t; c.used = A.frame;
+    return t.id ? &c.t : nullptr;
+}
+
+void evictCovers() {  // keep GPU memory bounded on huge libraries
+    int loaded = 0;
+    for (auto& kv : A.covers) if (kv.second.t.id) ++loaded;
+    for (auto it = A.covers.begin(); it != A.covers.end() && loaded > 60;) {
+        if (it->second.t.id && it->second.used + 1 < A.frame) { UnloadTexture(it->second.t); it = A.covers.erase(it); --loaded; }
+        else ++it;
+    }
+}
+
+void drawCover(Recent& e, Rectangle r, bool missing) {
+    const Theme& t = TH();
+    float u = A.uiPx;
+    rr(Rectangle{r.x, r.y + u * 0.25f, r.width, r.height}, u * 0.3f, Color{0, 0, 0, 40});
+    const Texture2D* tx = missing ? nullptr : coverTex(e);
+    if (tx) {
+        float ta = (float)tx->width / tx->height, ra = r.width / r.height;
+        Rectangle src{0, 0, (float)tx->width, (float)tx->height};
+        if (ta > ra) { src.width = tx->height * ra; src.x = (tx->width - src.width) / 2; }
+        else { src.height = tx->width / ra; src.y = (tx->height - src.height) / 2; }
+        DrawTexturePro(*tx, src, r, Vector2{0, 0}, 0, WHITE);
+    } else {
+        static const Color PAL[6] = {{92, 110, 140, 255}, {140, 98, 86, 255}, {96, 128, 106, 255},
+                                     {132, 110, 146, 255}, {150, 124, 78, 255}, {84, 120, 128, 255}};
+        Color c = PAL[std::hash<std::string>{}(e.title) % 6];
+        fill(r.x, r.y, r.width, r.height, c);
+        fill(r.x, r.y, u * 0.5f, r.height, Color{0, 0, 0, 36});
+        int px = std::max(9, (int)(u * 1.0f));
+        auto ls = wrapText(e.title, r.width - u * 2.2f, ST_BOLD, px, 5);
+        float y = r.y + u * 1.4f, lh = px * 1.35f;
+        for (auto& l : ls) { labelC(l, r.x + r.width / 2 + u * 0.2f, y, lh, ST_BOLD, px, WHITE); y += lh; }
+        if (!e.author.empty()) {
+            int ap = std::max(8, (int)(u * 0.8f));
+            labelC(fit(e.author, r.width - u * 2.2f, 0, ap), r.x + r.width / 2 + u * 0.2f, r.y + r.height - u * 2.6f, u * 1.6f, 0, ap, Color{255, 255, 255, 215});
+        }
+    }
+    DrawRectangleLinesEx(r, 1, al(t.dim, 90));
+    if (missing) fill(r.x, r.y, r.width, r.height, al(t.bg, 170));
+}
+
+void progressBar(float x, float y, float w, float v) {
+    const Theme& t = TH();
+    float h = std::max(3.0f, A.uiPx * 0.28f);
+    rr(Rectangle{x, y, w, h}, h / 2, al(t.dim, 70));
+    if (v > 0.002f) rr(Rectangle{x, y, std::max(h, w * std::min(1.0f, v)), h}, h / 2, t.accent);
+}
+
+void openCard(const std::string& p) { defer([p] { openBook(p); }); }
+
+void drawCard(Recent& e, Rectangle r, float coverH) {
+    const Theme& t = TH();
+    float u = A.uiPx;
+    bool missing = !FileExists(e.path.c_str());
+    Rectangle cr{r.x, r.y, r.width, coverH};
+    bool hv = inR(r);
+    drawCover(e, cr, missing);
+    if (hv) A.hand = true;
+    int st = statusOf(e);
+    if (st == 2 || missing) {
+        const char* s = missing ? "Missing" : "Done";
+        float w = textW(s, ST_BOLD, (int)(u * 0.78f)) + u * 1.1f, h = u * 1.5f;
+        Rectangle b{cr.x + u * 0.5f, cr.y + cr.height - h - u * 0.5f, w, h};
+        rr(b, h / 2, missing ? Color{176, 60, 50, 235} : al(t.accent, 235));
+        labelC(s, b.x + w / 2, b.y, h, ST_BOLD, (int)(u * 0.78f), WHITE);
+    }
+    float by = cr.y + cr.height + u * 0.5f;
+    progressBar(r.x, by, r.width, e.prog);
+    float ty = by + u * 0.7f, lh = u * 1.4f;
+    auto ls = wrapText(e.title, r.width, ST_BOLD, A.uiPx, 2);
+    for (auto& l : ls) { label(l, r.x, ty, lh, ST_BOLD, A.uiPx, t.fg); ty += lh; }
+    if (ls.size() < 2) ty += lh;
+    int sp = (int)(u * 0.85f);
+    if (!e.author.empty()) label(fit(e.author, r.width, 0, sp), r.x, ty, lh, 0, sp, t.dim);
+    ty += lh;
+    std::string extra = seriesText(e);
+    if (extra.empty()) extra = e.cat;
+    if (!extra.empty()) label(fit(extra, r.width, 0, sp), r.x, ty, lh, 0, sp, al(t.accent, 230));
+
+    float mb = u * 2.0f;  // "..." button, on hover
+    Rectangle mr{cr.x + cr.width - mb - u * 0.4f, cr.y + u * 0.4f, mb, mb};
+    bool hm = inR(mr);
+    if (hv || hm) {
+        rr(mr, mb / 2, hm ? t.accent : Color{0, 0, 0, 150});
+        for (int i = -1; i <= 1; ++i) DrawCircleV(Vector2{mr.x + mb / 2 + i * u * 0.5f, mr.y + mb / 2}, u * 0.17f, WHITE);
+        if (hm) A.hand = true;
+    }
+    if (hm && A.click) { A.click = false; openMenuFor(e.path, Vector2{mr.x, mr.y + mb}); }
+    else if (hv && A.rclick) { A.rclick = false; openMenuFor(e.path, A.mouse); }
+    else if (hv && A.click) { A.click = false; openCard(e.path); }
+}
+
+void field(Rectangle r, std::string& s, int id, const char* ph, float rightPad = 0) {
+    const Theme& t = TH();
+    float u = A.uiPx;
+    bool foc = A.focus == id, hv = inR(r);
+    if (hv) A.hand = true;
+    rr(r, u * 0.6f, al(t.fg, 12));
+    rrl(r, u * 0.6f, std::max(1.0f, A.dpi) * (foc ? 1.6f : 1.0f), foc ? t.accent : al(t.dim, 110));
+    float tw = r.width - u * 1.8f - rightPad;
+    std::string shown = s.empty() ? "" : fitTail(s, tw, 0, A.uiPx);
+    if (s.empty()) label(ph, r.x + u * 0.9f, r.y, r.height, 0, A.uiPx, al(t.dim, 200));
+    else label(shown, r.x + u * 0.9f, r.y, r.height, 0, A.uiPx, t.fg);
+    if (foc && ((int)(GetTime() * 2)) % 2 == 0)
+        fill(r.x + u * 0.9f + textW(shown, 0, A.uiPx) + 1, r.y + r.height * 0.25f, std::max(1.0f, A.dpi), r.height * 0.5f, t.fg);
+    if (hv && A.click) { A.click = false; A.focus = id; A.focusSet = true; A.dirty = true; }
+}
+
+const char* SORTS[5] = {"Recent", "Added", "Title", "Author", "Progress"};
+const char* DIMS[4] = {"Status", "Category", "Tags", "Series"};
+
+bool lessBook(const Recent& x, const Recent& y, bool bySeries) {
+    if (bySeries) {  // series first, in reading order; unseries'd books last
+        if (x.series.empty() != y.series.empty()) return y.series.empty();
+        if (lc(x.series) != lc(y.series)) return lc(x.series) < lc(y.series);
+        if (x.seriesNo != y.seriesNo) return x.seriesNo < y.seriesNo;
+        return lc(x.title) < lc(y.title);
+    }
+    switch (A.sortMode) {
+        case 1: if (x.added != y.added) return x.added > y.added; break;
+        case 2: return lc(x.title) < lc(y.title);
+        case 3: { std::string a = lc(x.author), b = lc(y.author); if (a != b) return a < b; return lc(x.title) < lc(y.title); }
+        case 4: if (x.prog != y.prog) return x.prog > y.prog; break;
+        default: if (x.last != y.last) return x.last > y.last; break;
+    }
+    return lc(x.title) < lc(y.title);
+}
+
+float drawGrid(const std::vector<int>& idx, float x0, float y, float cw, float cardW, int cols, float gap, float coverH, float cardH) {
+    float u = A.uiPx;
+    for (size_t k = 0; k < idx.size(); ++k) {
+        int c = (int)(k % cols), rw = (int)(k / cols);
+        Rectangle r{x0 + c * (cardW + gap), y + rw * (cardH + u * 0.6f), cardW, cardH};
+        if (r.y + r.height < 0 || r.y > A.H) continue;  // off screen: no cover loads either
+        drawCard(A.saved[idx[k]], r, coverH);
+    }
+    (void)cw;
+    return y + ((idx.size() + cols - 1) / cols) * (cardH + u * 0.6f);
+}
+
+void drawHome() {
+    const Theme& t = TH();
+    float u = A.uiPx;
+    float cw = std::min<float>(A.W - u * 4, u * 72), x0 = (A.W - cw) / 2, gap = u * 1.4f;
+    float y = barH() + u * 1.4f - A.hScroll;
+    A.coverT0 = GetTime();
+    A.coverPending = false;
+    Rectangle savedClip = A.clipR;
+    A.clipR = Rectangle{0, barH(), (float)A.W, (float)A.H - barH()};  // content scrolls under the bar: inert there
+
+    label("Library", x0, y, u * 3.0f, ST_BOLD, (int)(u * 1.9f), t.fg);
+    {
+        float bh = u * 2.4f, bw1 = u * 8.4f, bw2 = u * 8.6f, by = y + (u * 3.0f - bh) / 2;
+        if (btnO(Rectangle{x0 + cw - bw1, by, bw1, bh}, "Open file")) defer([] { openDialog(); });
+        if (btnO(Rectangle{x0 + cw - bw1 - bw2 - u * 0.5f, by, bw2, bh}, "Add folder")) defer([] { folderDialog(); });
+        if (!A.importQ.empty()) {
+            char b[48];
+            snprintf(b, sizeof b, "Importing... %d left", (int)A.importQ.size());
+            labelR(b, x0 + cw - bw1 - bw2 - u * 1.5f, by, bh, 0, (int)(u * 0.85f), t.dim);
+        }
+    }
+    y += u * 4.0f;
+
+    // search + sort
+    {
+        float h = u * 2.5f, sw = u * 11.5f;
+        Rectangle sb{x0, y, cw - sw - u * 0.8f, h}, xb{sb.x + sb.width - h, sb.y, h, h};
+        bool hx = !A.hsQuery.empty() && inR(xb);
+        if (hx && A.click) { A.click = false; A.hsQuery.clear(); A.dirty = true; }
+        field(sb, A.hsQuery, 1, "Search title, author, category, tag, series   /", A.hsQuery.empty() ? 0 : u * 2.2f);
+        if (!A.hsQuery.empty()) {
+            float cx = xb.x + h / 2, cy = xb.y + h / 2, s = u * 0.3f;
+            Color xc = hx ? t.accent : t.dim;
+            if (hx) A.hand = true;
+            DrawLineEx(Vector2{cx - s, cy - s}, Vector2{cx + s, cy + s}, std::max(1.5f, A.dpi * 1.5f), xc);
+            DrawLineEx(Vector2{cx - s, cy + s}, Vector2{cx + s, cy - s}, std::max(1.5f, A.dpi * 1.5f), xc);
+        }
+        if (btnO(Rectangle{x0 + cw - sw, y, sw, h}, std::string("Sort: ") + SORTS[A.sortMode])) { A.sortMode = (A.sortMode + 1) % 5; saveState(); }
+    }
+    y += u * 3.4f;
+
+    // browse by: Status | Category | Tags | Series
+    {
+        float h = u * 2.4f, w = std::min(cw, u * 38);
+        int c = segmented(Rectangle{x0, y, w, h}, {DIMS[0], DIMS[1], DIMS[2], DIMS[3]}, A.hDim);
+        if (c >= 0 && c != A.hDim) { A.hDim = c; A.hVal.clear(); A.hScroll = 0; A.dirty = true; }
+    }
+    y += u * 3.2f;
+
+    std::string q = lc(A.hsQuery);
+    std::vector<int> idx;
+    for (size_t i = 0; i < A.saved.size(); ++i) if (matchesFilter(A.saved[i], q)) idx.push_back((int)i);
+    bool bySeries = A.hDim == 3;
+    std::sort(idx.begin(), idx.end(), [&](int a, int b) { return lessBook(A.saved[a], A.saved[b], bySeries); });
+
+    // continue reading
+    if (A.hDim == 0 && A.hVal.empty() && q.empty()) {
+        int hero = -1;
+        for (size_t i = 0; i < A.saved.size(); ++i) {
+            const Recent& e = A.saved[i];
+            if (e.last > 0 && statusOf(e) == 1 && (hero < 0 || e.last > A.saved[hero].last)) hero = (int)i;
+        }
+        if (hero >= 0 && FileExists(A.saved[hero].path.c_str())) {
+            Recent& e = A.saved[hero];
+            section("CONTINUE READING", x0, y);
+            y += u * 1.9f;
+            Rectangle r{x0, y, cw, u * 12.0f};
+            bool hv = inR(r);
+            if (hv) A.hand = true;
+            rr(r, u * 0.9f, hv ? al(t.fg, 14) : t.panel);
+            rrl(r, u * 0.9f, std::max(1.0f, A.dpi), al(t.dim, 70));
+            float ch = r.height - u * 1.6f;
+            Rectangle cr{r.x + u * 0.8f, r.y + u * 0.8f, ch / 1.45f, ch};
+            drawCover(e, cr, false);
+            float tx = cr.x + cr.width + u * 1.5f, tw = r.x + r.width - tx - u * 1.2f, ty = r.y + u * 1.2f;
+            auto ls = wrapText(e.title, tw, ST_BOLD, (int)(u * 1.45f), 2);
+            for (auto& l : ls) { label(l, tx, ty, u * 2.0f, ST_BOLD, (int)(u * 1.45f), t.fg); ty += u * 2.0f; }
+            if (!e.author.empty()) { label(fit(e.author, tw, 0, A.uiPx), tx, ty, u * 1.8f, 0, A.uiPx, t.dim); ty += u * 1.8f; }
+            char b[96];
+            std::string ago = agoText(e.last);
+            snprintf(b, sizeof b, "Chapter %d  \xC2\xB7  %d%% read%s%s", e.chap + 1, (int)(e.prog * 100), ago.empty() ? "" : "  \xC2\xB7  ", ago.c_str());
+            label(fit(b, tw, 0, (int)(u * 0.9f)), tx, r.y + r.height - u * 6.4f, u * 1.6f, 0, (int)(u * 0.9f), t.dim);
+            progressBar(tx, r.y + r.height - u * 4.4f, tw, e.prog);
+            Rectangle cb{tx, r.y + r.height - u * 3.5f, u * 9, u * 2.4f};
+            bool hb = inR(cb);
+            rr(cb, u * 0.6f, hb ? t.accent : al(t.accent, 225));
+            labelC("Continue", cb.x + cb.width / 2, cb.y, cb.height, ST_BOLD, A.uiPx, t.bg);
+            if (hb) A.hand = true;
+            if (hv && A.click) { A.click = false; openCard(e.path); }
+            y += r.height + u * 1.8f;
+        }
+    }
+
+    // chips for the chosen dimension
+    {
+        struct Chip { std::string key, text; };
+        std::vector<Chip> chips;
+        auto count = [&](const std::string& key) {
+            int n = 0;
+            for (auto& e : A.saved) {
+                if (A.hDim == 0) { int st = statusOf(e); if (key.empty() || (key == "#reading" && st == 1) || (key == "#unread" && st == 0) || (key == "#finished" && st == 2)) ++n; }
+                else if (A.hDim == 1) { if (key.empty() || (key == "#none" ? e.cat.empty() : lc(e.cat) == lc(key))) ++n; }
+                else if (A.hDim == 2) { if (key.empty() || (key == "#none" ? e.tags.empty() : hasTag(e, key))) ++n; }
+                else { if (key.empty() || (key == "#none" ? e.series.empty() : lc(e.series) == lc(key))) ++n; }
+            }
+            return n;
+        };
+        auto add = [&](const std::string& key, const std::string& text) { chips.push_back({key, text + "  " + std::to_string(count(key))}); };
+        add("", "All");
+        if (A.hDim == 0) { add("#reading", "Reading"); add("#unread", "Unread"); add("#finished", "Finished"); }
+        else {
+            for (auto& v : valuesOf(A.hDim)) add(v, v);
+            if (!valuesOf(A.hDim).empty()) add("#none", A.hDim == 1 ? "Uncategorized" : A.hDim == 2 ? "Untagged" : "No series");
+        }
+        float tx = x0, th = u * 2.2f, row = th + u * 0.4f;
+        for (auto& c : chips) {
+            float w = textW(c.text, 0, A.uiPx) + u * 1.8f;
+            if (tx + w > x0 + cw && tx > x0) { tx = x0; y += row; }
+            if (btn(Rectangle{tx, y, w, th}, c.text, A.hVal == c.key)) { A.hVal = c.key; A.hScroll = 0; A.dirty = true; }
+            tx += w + u * 0.35f;
+        }
+        y += row;
+        if (A.hDim != 0 && chips.size() == 1)
+            label("Nothing here yet. Right-click a book (or press its ... button) and choose Organize.", x0, y, u * 1.8f, 0, (int)(u * 0.88f), t.dim), y += u * 1.8f;
+        y += u * 1.0f;
+    }
+
+    // grid, grouped by category / series when browsing "All" in those views
+    float cardW0 = u * 10.0f;
+    int cols = std::max(1, (int)((cw + gap) / (cardW0 + gap)));
+    float cardW = (cw - gap * (cols - 1)) / cols, coverH = cardW * 1.45f, cardH = coverH + u * 7.2f;
+    if (idx.empty()) {
+        labelC(A.saved.empty() ? "Nothing here yet" : "No books match", A.W / 2.0f, y + u * 2, u * 2.4f, 0, A.uiPx, t.dim);
+        y += u * 6;
+    } else if ((A.hDim == 1 || A.hDim == 3) && A.hVal.empty()) {
+        std::vector<std::string> names;
+        for (int i : idx) {
+            const std::string& g = A.hDim == 1 ? A.saved[i].cat : A.saved[i].series;
+            if (std::find_if(names.begin(), names.end(), [&](const std::string& n) { return lc(n) == lc(g); }) == names.end()) names.push_back(g);
+        }
+        std::sort(names.begin(), names.end(), [](const std::string& a, const std::string& b) {
+            if (a.empty() != b.empty()) return b.empty();
+            return lc(a) < lc(b);
+        });
+        for (auto& g : names) {
+            std::vector<int> sub;
+            for (int i : idx) if (lc(A.hDim == 1 ? A.saved[i].cat : A.saved[i].series) == lc(g)) sub.push_back(i);
+            std::string head = g.empty() ? (A.hDim == 1 ? "UNCATEGORIZED" : "NO SERIES") : g;
+            for (auto& ch : head) ch = (char)std::toupper((unsigned char)ch);
+            section(head + "   " + std::to_string(sub.size()), x0, y);
+            y += u * 2.0f;
+            y = drawGrid(sub, x0, y, cw, cardW, cols, gap, coverH, cardH) + u * 0.8f;
+        }
+    } else {
+        y = drawGrid(idx, x0, y, cw, cardW, cols, gap, coverH, cardH);
+    }
+    y += u * 2.0f;
+
+    A.clipR = savedClip;
+    A.hContentH = y + A.hScroll;
+    float maxS = std::max(0.0f, A.hContentH - A.H);
+    if (A.hScroll > maxS) { A.hScroll = maxS; A.dirty = true; }
+    if (A.coverPending) A.dirty = true;
+    evictCovers();
+}
+
+// card menu + organize dialog, drawn above everything
+void chipFlow(const std::vector<std::string>& items, float w, int maxRows, std::vector<Rectangle>& out, int& rows, const std::vector<bool>* on = nullptr) {
+    float u = A.uiPx, th = u * 2.0f, x = 0, y = 0;
+    out.clear();
+    rows = 1;
+    (void)on;
+    for (auto& s : items) {
+        float cwid = std::min(w, textW(s, 0, A.uiPx) + u * 1.6f);
+        if (x + cwid > w && x > 0) { x = 0; y += th + u * 0.3f; ++rows; }
+        if (rows > maxRows) { out.push_back(Rectangle{0, 0, 0, 0}); continue; }
+        out.push_back(Rectangle{x, y, cwid, th});
+        x += cwid + u * 0.3f;
+    }
+    if (rows > maxRows) rows = maxRows;
+}
+
+void drawModal() {
+    const Theme& t = TH();
+    float u = A.uiPx;
+    if (A.menuOn) {
+        Recent* e = findRec(A.menuPath);
+        if (!e) { closeMenu(); return; }
+        struct Item { std::string s; int id; };
+        std::vector<Item> items = {{"Open", 1}, {"Organize...", 2}, {statusOf(*e) == 2 ? "Mark as unread" : "Mark as finished", 3}, {"Remove from library", 4}};
+        float w = u * 16, rowH = u * 2.4f, pad = u * 0.5f, h = items.size() * rowH + pad * 2;
+        float x = std::clamp(A.menuPos.x, u, std::max(u, A.W - w - u)), y = std::clamp(A.menuPos.y, u, std::max(u, A.H - h - u));
+        Rectangle r{x, y, w, h};
+        for (int i = 4; i >= 1; --i)
+            rr(Rectangle{r.x - i * u * 0.2f, r.y - i * u * 0.1f + u * 0.2f, r.width + i * u * 0.4f, r.height + i * u * 0.4f}, u * 0.8f + i * u * 0.2f, Color{0, 0, 0, 12});
+        rr(r, u * 0.8f, t.panel);
+        rrl(r, u * 0.8f, std::max(1.0f, A.dpi), al(t.dim, 90));
+        int pick = 0;
+        for (size_t i = 0; i < items.size(); ++i) {
+            Rectangle ir{r.x + pad, r.y + pad + i * rowH, r.width - pad * 2, rowH};
+            bool hv = inR(ir);
+            if (hv) { A.hand = true; rr(ir, u * 0.5f, al(t.fg, 20)); }
+            label(items[i].s, ir.x + u * 0.8f, ir.y, ir.height, 0, A.uiPx, items[i].id == 4 ? Color{200, 70, 60, 255} : t.fg);
+            if (hv && A.click) { A.click = false; pick = items[i].id; }
+        }
+        std::string p = A.menuPath;
+        if (pick == 0 && A.click) { A.click = false; closeMenu(); }  // click outside
+        if (pick == 1) { closeMenu(); openCard(p); }
+        else if (pick == 2) { openEdit(p); }
+        else if (pick == 3) {
+            if (statusOf(*e) == 2) { e->prog = 0; e->chap = 0; e->frac = 0; } else e->prog = 1;
+            saveState(); closeMenu();
+        } else if (pick == 4) { closeMenu(); removeBook(p); }
+    }
+    if (A.editOn) {
+        Recent* e = findRec(A.editPath);
+        if (!e) { closeEdit(); return; }
+        fill(0, 0, A.W, A.H, Color{0, 0, 0, 100});
+        float w = std::min<float>(u * 40, A.W - u * 2), pad = u * 1.4f, iw = w - pad * 2, fh = u * 2.6f, lab = u * 1.8f;
+        std::vector<std::string> cats = valuesOf(1), tags = valuesOf(2), sers = valuesOf(3);
+        std::vector<Rectangle> rc, rt, rs;
+        int nc, nt, ns;
+        chipFlow(cats, iw, 2, rc, nc);
+        chipFlow(tags, iw, 2, rt, nt);
+        chipFlow(sers, iw, 2, rs, ns);
+        auto blockH = [&](int rows) { return rows == 0 ? 0.0f : rows * (u * 2.0f + u * 0.3f) + u * 0.2f; };
+        float h = pad + u * 2.6f + (lab + fh + blockH(cats.empty() ? 0 : nc) + u * 0.7f) + (lab + fh + blockH(tags.empty() ? 0 : nt) + u * 0.7f) +
+                  (lab + fh + blockH(sers.empty() ? 0 : ns) + u * 0.9f) + u * 2.6f + pad;
+        Rectangle r{(A.W - w) / 2, std::max(u, (A.H - h) / 2.4f), w, h};
+        rr(r, u * 0.9f, t.panel);
+        rrl(r, u * 0.9f, std::max(1.0f, A.dpi), al(t.dim, 90));
+        float x = r.x + pad, y = r.y + pad;
+        label("Organize", x, y, u * 2.6f, ST_BOLD, (int)(u * 1.2f), t.fg);
+        labelR(fit(e->title, iw - u * 8, 0, A.uiPx), x + iw, y, u * 2.6f, 0, A.uiPx, t.dim);
+        y += u * 2.6f;
+
+        section("CATEGORY  (one shelf per book)", x, y); y += lab;
+        field(Rectangle{x, y, iw, fh}, A.edCat, 2, "e.g. Fantasy, Non-fiction, Study"); y += fh + u * 0.2f;
+        for (size_t i = 0; i < cats.size(); ++i) {
+            if (rc[i].width == 0) continue;
+            Rectangle c{x + rc[i].x, y + rc[i].y, rc[i].width, rc[i].height};
+            if (btnBase(c, fit(cats[i], c.width, 0, A.uiPx), lc(A.edCat) == lc(cats[i]), true, 0)) { A.edCat = cats[i]; A.dirty = true; }
+        }
+        y += blockH(cats.empty() ? 0 : nc) + u * 0.7f;
+
+        section("TAGS  (comma separated, as many as you like)", x, y); y += lab;
+        field(Rectangle{x, y, iw, fh}, A.edTags, 3, "e.g. favorite, to-reread, sci-fi"); y += fh + u * 0.2f;
+        {
+            auto cur = splitTags(A.edTags);
+            for (size_t i = 0; i < tags.size(); ++i) {
+                if (rt[i].width == 0) continue;
+                Rectangle c{x + rt[i].x, y + rt[i].y, rt[i].width, rt[i].height};
+                bool on = false;
+                for (auto& v : cur) if (lc(v) == lc(tags[i])) on = true;
+                if (btnBase(c, fit(tags[i], c.width, 0, A.uiPx), on, true, 0)) {
+                    std::vector<std::string> nv;
+                    for (auto& v : cur) if (lc(v) != lc(tags[i])) nv.push_back(v);
+                    if (!on) nv.push_back(tags[i]);
+                    A.edTags = joinTags(nv);
+                    A.dirty = true;
+                }
+            }
+        }
+        y += blockH(tags.empty() ? 0 : nt) + u * 0.7f;
+
+        section("SERIES  AND  NUMBER IN SERIES", x, y); y += lab;
+        float nw = u * 7;
+        field(Rectangle{x, y, iw - nw - u * 0.6f, fh}, A.edSeries, 4, "e.g. The Expanse");
+        field(Rectangle{x + iw - nw, y, nw, fh}, A.edNo, 5, "#");
+        y += fh + u * 0.2f;
+        for (size_t i = 0; i < sers.size(); ++i) {
+            if (rs[i].width == 0) continue;
+            Rectangle c{x + rs[i].x, y + rs[i].y, rs[i].width, rs[i].height};
+            bool on = lc(A.edSeries) == lc(sers[i]);
+            if (btnBase(c, fit(sers[i], c.width, 0, A.uiPx), on, true, 0)) {
+                A.edSeries = sers[i];
+                if (A.edNo.empty()) {  // suggest the next number
+                    float mx = 0;
+                    for (auto& b : A.saved) if (lc(b.series) == lc(sers[i]) && b.path != A.editPath) mx = std::max(mx, b.seriesNo);
+                    char nb[24];
+                    snprintf(nb, sizeof nb, "%g", mx + 1);
+                    A.edNo = nb;
+                }
+                A.dirty = true;
+            }
+        }
+        y += blockH(sers.empty() ? 0 : ns) + u * 0.9f;
+
+        float bh = u * 2.5f, bw = u * 9;
+        rr(Rectangle{x + iw - bw, y, bw, bh}, u * 0.6f, inR(Rectangle{x + iw - bw, y, bw, bh}) ? t.accent : al(t.accent, 225));
+        labelC("Save", x + iw - bw / 2, y, bh, ST_BOLD, A.uiPx, t.bg);
+        if (inR(Rectangle{x + iw - bw, y, bw, bh})) { A.hand = true; if (A.click) { A.click = false; commitEdit(); return; } }
+        if (btnO(Rectangle{x + iw - bw * 2 - u * 0.5f, y, bw, bh}, "Cancel")) { closeEdit(); return; }
+        label("Tab next field  \xC2\xB7  Enter save  \xC2\xB7  Esc cancel", x, y, bh, 0, (int)(u * 0.82f), t.dim);
+    }
+}
+
 // ---------------------------------------------------------------- render
 void render() {
     const Theme& t = TH();
     A.hand = false;
     BeginDrawing();
     ClearBackground(t.bg);
+    A.frame++;
+    A.focusSet = false;
     if (A.book) drawContent();
     UiFamily ui;
-    if (A.book) drawFooter(); else drawEmpty();
+    A.block = A.modalOn();
+    if (A.book) drawFooter();
+    else if (A.saved.empty()) drawEmpty();
+    else { A.block = A.modalOn() || A.panel != P_NONE; drawHome(); A.block = A.modalOn(); }
     drawChip();
     if (A.panel == P_TOC && A.book) drawToc();
     drawBar();
@@ -1635,6 +2380,9 @@ void render() {
         case P_HELP: panelHelp(); break;
         default: break;
     }
+    A.block = false;
+    if (!A.book) drawModal();
+    if (A.pressed && !A.focusSet && !A.editOn) A.focus = 0;  // click elsewhere leaves a text field
     drawToast();
     A.fonts.flush();
     if (!A.shotPath.empty()) {  // dev: export one frame and quit
@@ -1645,6 +2393,8 @@ void render() {
     }
     EndDrawing();
     A.click = false;
+    A.pressed = false;
+    A.rclick = false;
     A.clickRepeat = false;
 }
 
@@ -1654,6 +2404,24 @@ void onKey(int c) {
     bool alt = IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT);
     bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
     if (c == KEY_F11 || (c == KEY_ENTER && alt)) { ToggleBorderlessWindowed(); A.full = !A.full; relayout(-1); A.dirty = true; return; }
+
+    if (A.focus) {  // typing into a Home / Organize text field
+        std::string* fs = focusStr();
+        switch (c) {
+            case KEY_ESCAPE: if (A.editOn) closeEdit(); else { A.focus = 0; A.dirty = true; } return;
+            case KEY_ENTER: case KEY_KP_ENTER: if (A.editOn) commitEdit(); else { A.focus = 0; A.dirty = true; } return;
+            case KEY_TAB: if (A.editOn) { A.focus = 2 + ((A.focus - 2 + (shift ? 3 : 1)) % 4); A.dirty = true; } return;
+            case KEY_BACKSPACE: if (fs) { utf8Pop(*fs); A.dirty = true; } return;
+            case KEY_V:
+                if (ctrl && fs) if (const char* cb = GetClipboardText()) {
+                    for (; *cb && fs->size() < 160; ++cb) *fs += (*cb == '\n' || *cb == '\r' || *cb == '\t') ? ' ' : *cb;
+                    A.dirty = true;
+                }
+                return;
+            default: return;
+        }
+    }
+    if (A.menuOn) { if (c == KEY_ESCAPE) closeMenu(); return; }
 
     if (A.panel == P_FIND) {
         switch (c) {
@@ -1680,7 +2448,7 @@ void onKey(int c) {
         switch (c) {
             case KEY_C: copySel(); break;
             case KEY_A: if (A.book) selectAll(); break;
-            case KEY_F: if (A.book) openPanel(P_FIND); break;
+            case KEY_F: if (A.book) openPanel(P_FIND); else { A.focus = 1; A.dirty = true; } break;
             case KEY_O: defer([] { openDialog(); }); break;
             case KEY_B: addMark(); break;
             case KEY_EQUAL: case KEY_KP_ADD: changeSize(A.fontPt + 1); break;
@@ -1695,7 +2463,9 @@ void onKey(int c) {
         if (A.panel != P_NONE) closePanel();
         else if (A.selActive) clearSel();
         else if (A.full) { ToggleBorderlessWindowed(); A.full = false; relayout(-1); }
-        else A.running = false;  // nothing left to dismiss: quit
+        else if (A.book) defer([] { goHome(); });
+        else if (!A.hsQuery.empty()) { A.hsQuery.clear(); A.dirty = true; }
+        else A.running = false;  // already Home: quit
         return;
     }
     if (c == KEY_Q) { A.running = false; return; }
@@ -1719,7 +2489,18 @@ void onKey(int c) {
     if (c == KEY_L) { togglePanel(P_LIB); return; }
     if (c == KEY_V) { togglePanel(P_VIEW); return; }
     if (c == KEY_S) { togglePanel(P_TEXT); return; }
-    if (!A.book) return;
+    if (!A.book) {  // Home screen keys
+        float page = A.H * 0.8f, u = A.uiPx;
+        auto sc = [&](float d) { A.hScroll = std::clamp(A.hScroll + d, 0.0f, std::max(0.0f, A.hContentH - A.H)); A.dirty = true; };
+        if (c == KEY_SLASH) { A.focus = 1; A.swallowSlash = true; A.dirty = true; }
+        else if (c == KEY_DOWN || c == KEY_J) sc(u * 4);
+        else if (c == KEY_UP || c == KEY_K) sc(-u * 4);
+        else if (c == KEY_PAGE_DOWN || c == KEY_SPACE) sc(shift ? -page : page);
+        else if (c == KEY_PAGE_UP) sc(-page);
+        else if (c == KEY_HOME) sc(-1e9f);
+        else if (c == KEY_END) sc(1e9f);
+        return;
+    }
     if (c == KEY_I) { togglePanel(P_INFO); return; }
     if (c == KEY_G) { togglePanel(P_GOTO); return; }
     if (c == KEY_B) { addMark(); return; }
@@ -1808,7 +2589,9 @@ void onMouse(double now) {
         else if (CheckCollisionPointRec(m, A.holdR) && now >= A.holdNext) { A.click = true; A.clickRepeat = true; A.holdNext = now + 0.07; A.dirty = true; }
     }
     bool moved = d.x != 0 || d.y != 0;
-    if (moved && (A.panel != P_NONE || A.barT > 0.01f || down || A.chipScroll >= 0)) A.dirty = true;
+    if (moved && (A.panel != P_NONE || A.barT > 0.01f || down || A.chipScroll >= 0 || !A.book)) A.dirty = true;
+    if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && !A.book && A.panel == P_NONE) { A.rclick = true; A.dirty = true; }
+    A.pressed = pressed;
     float u = A.uiPx;
     bool onBar = A.barT > 0.5f && m.y < barH();
 
@@ -1818,6 +2601,8 @@ void onMouse(double now) {
         else if (A.panel != P_NONE && A.panel != P_TOC && CheckCollisionPointRec(m, A.pRect)) {
             A.pScroll = std::clamp(A.pScroll - wheel.y * u * 2.5f, 0.0f, std::max(0.0f, A.pContentH - A.pRect.height));
             A.dirty = true;
+        } else if (!A.book) {
+            if (!A.modalOn()) { A.hScroll = std::clamp(A.hScroll - wheel.y * u * 4, 0.0f, std::max(0.0f, A.hContentH - A.H)); A.dirty = true; }
         } else if (A.panel != P_HELP) {
             if (dualOn()) { A.wheelAcc += -wheel.y; if (std::fabs(A.wheelAcc) >= 1.0f) { scrollBy(A.wheelAcc); A.wheelAcc = 0; } }
             else scrollBy(-wheel.y * A.bodyPx * 3.0f);
@@ -1868,7 +2653,10 @@ void onMouse(double now) {
 
 int main(int argc, char** argv) {
     std::string file, shotPanel, shotFind;
-    int shotChap = -1, shotTheme = -1;
+    int shotChap = -1, shotTheme = -1, shotDim = -1;
+    std::string shotVal;
+    bool shotEdit = false, shotMenu = false;
+    std::string importDir;
     bool shotBar = false, shotSelect = false, shotDual = false, shotFull = false;
     int shotW = 0, shotH = 0;
     for (int i = 1; i < argc; ++i) {
@@ -1882,6 +2670,11 @@ int main(int argc, char** argv) {
         else if (a == "--select") shotSelect = true;
         else if (a == "--dual") shotDual = true;
         else if (a == "--fullscreen") shotFull = true;
+        else if (a == "--dim" && i + 1 < argc) shotDim = atoi(argv[++i]);
+        else if (a == "--val" && i + 1 < argc) shotVal = argv[++i];
+        else if (a == "--edit") shotEdit = true;
+        else if (a == "--import" && i + 1 < argc) importDir = argv[++i];
+        else if (a == "--menu") shotMenu = true;
         else if (a == "--w" && i + 1 < argc) shotW = atoi(argv[++i]);
         else if (a == "--h" && i + 1 < argc) shotH = atoi(argv[++i]);
         else if (a == "-h" || a == "--help") { printf("usage: epubr [book.epub]\n"); return 0; }
@@ -1913,9 +2706,17 @@ int main(int argc, char** argv) {
     if (shotTheme >= 0) A.theme = shotTheme;
     if (shotDual) A.dualMode = 1;
     if (shotFull) { A.full = true; A.dualMode = 2; }
+    if (shotDim >= 0) A.hDim = shotDim;
+    if (!shotVal.empty()) A.hVal = shotVal;
+    if (!A.shotPath.empty()) A.coverBudget = 1e9;
     metrics();
     if (!file.empty()) openBook(file);
+    if (!importDir.empty()) { addFolder(importDir); while (!A.importQ.empty()) pumpImport(); }
     bool shot = !A.shotPath.empty();
+    if (shot && !A.book && !A.saved.empty()) {
+        if (shotEdit) openEdit(A.saved[0].path);
+        if (shotMenu) openMenuFor(A.saved[0].path, Vector2{300, 260});
+    }
     if (shot && shotChap >= 0 && A.book) openChapter(shotChap);
     if (shot) {
         if (shotBar) A.pinBar = true;
@@ -1931,7 +2732,7 @@ int main(int argc, char** argv) {
             A.anchor[p] = A.W * (p == P_VIEW || p == P_TEXT || p == P_INFO ? 0.75f : 0.2f);
             openPanel((Panel)p);
         }
-        if (A.pinBar) A.barT = 1;
+        if (A.pinBar || !A.book) A.barT = 1;
     }
 
     double last = GetTime();
@@ -1941,7 +2742,11 @@ int main(int argc, char** argv) {
         last = now;
         if (IsFileDropped()) {
             FilePathList f = LoadDroppedFiles();
-            if (f.count > 0) openBook(f.paths[0]);
+            if (f.count == 1 && !DirectoryExists(f.paths[0])) openBook(f.paths[0]);
+            else for (unsigned i = 0; i < f.count; ++i) {
+                if (DirectoryExists(f.paths[i])) addFolder(f.paths[i]);
+                else if (IsFileExtension(f.paths[i], ".epub")) A.importQ.push_back(f.paths[i]);
+            }
             UnloadDroppedFiles(f);
         }
         if (GetScreenWidth() != A.W || GetScreenHeight() != A.H) relayout(-1);
@@ -1964,9 +2769,17 @@ int main(int argc, char** argv) {
         bool typed = false;
         while ((ch = GetCharPressed()) != 0) {
             if (A.panel == P_FIND && ch >= 32 && A.findQ.size() < 200) { putUtf8(A.findQ, (uint32_t)ch); typed = true; }
+            else if (A.swallowSlash && ch == '/') continue;
+            else if (A.focus && ch >= 32) {
+                std::string* fs = focusStr();
+                bool numOk = A.focus != 5 || (ch >= '0' && ch <= '9') || ch == '.';
+                if (fs && fs->size() < 160 && numOk) { putUtf8(*fs, (uint32_t)ch); A.dirty = true; }
+            }
         }
+        A.swallowSlash = false;
         if (typed) runFind(true);
         if (!shot) onMouse(now);
+        if (!A.book) pumpImport();
 
         // drag-selection autoscroll
         if (A.selecting && A.mouseDown && !dualOn()) {
@@ -2001,7 +2814,7 @@ int main(int argc, char** argv) {
 
         // toast fade, caret blink
         if (A.toastUntil > 0) { A.dirty = true; if (now >= A.toastUntil) A.toastUntil = 0; }
-        if (A.panel == P_FIND) { int b = (int)(now * 2); if (b != lastBlink) { lastBlink = b; A.dirty = true; } }
+        if (A.panel == P_FIND || A.focus) { int b = (int)(now * 2); if (b != lastBlink) { lastBlink = b; A.dirty = true; } }
 
         if (A.dirty) {
             A.dirty = false;

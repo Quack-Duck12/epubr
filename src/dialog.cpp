@@ -4,6 +4,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <commdlg.h>
+#include <shlobj.h>
 
 static std::string pickWindowsFile(bool save, const wchar_t* filter, const wchar_t* title, const wchar_t* ext, std::string& err) {
     wchar_t buf[MAX_PATH * 4] = L"";
@@ -25,6 +26,25 @@ static std::string pickWindowsFile(bool save, const wchar_t* filter, const wchar
     return out;
 }
 std::string pickEpub(std::string& err) { return pickWindowsFile(false, L"EPUB books (*.epub)\0*.epub\0All files\0*.*\0", L"Open book", L"epub", err); }
+std::string pickFolder(std::string& err) {
+    (void)err;
+    CoInitialize(nullptr);
+    wchar_t buf[MAX_PATH * 4] = L"";
+    BROWSEINFOW b{};
+    b.lpszTitle = L"Add a folder of books";
+    b.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&b);
+    if (!pidl) return "";
+    bool ok = SHGetPathFromIDListW(pidl, buf);
+    CoTaskMemFree(pidl);
+    if (!ok) return "";
+    int n = WideCharToMultiByte(CP_UTF8, 0, buf, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) return "";
+    std::string out((size_t)n, 0);
+    WideCharToMultiByte(CP_UTF8, 0, buf, -1, &out[0], n, nullptr, nullptr);
+    out.pop_back();
+    return out;
+}
 std::string pickBackupFile(std::string& err) { return pickWindowsFile(false, L"epubr backup (*.ini)\0*.ini\0All files\0*.*\0", L"Restore epubr backup", L"ini", err); }
 std::string saveBackupFile(std::string& err) { return pickWindowsFile(true, L"epubr backup (*.ini)\0*.ini\0All files\0*.*\0", L"Export epubr backup", L"ini", err); }
 bool confirmMoveBook() { return MessageBoxW(nullptr, L"Move this EPUB into your Books folder? The original file will be removed after the copy succeeds.", L"Move EPUB", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES; }
@@ -46,6 +66,14 @@ std::string pickEpub(std::string& err) {
     if (system("command -v kdialog >/dev/null 2>&1") == 0)
         return run("kdialog --getopenfilename . '*.epub' 2>/dev/null");
     err = "Install zenity or kdialog, or drag a file onto the window";
+    return "";
+}
+std::string pickFolder(std::string& err) {
+    if (system("command -v zenity >/dev/null 2>&1") == 0)
+        return run("zenity --file-selection --directory --title='Add a folder of books' 2>/dev/null");
+    if (system("command -v kdialog >/dev/null 2>&1") == 0)
+        return run("kdialog --getexistingdirectory . 2>/dev/null");
+    err = "Install zenity or kdialog, or drag a folder onto the window";
     return "";
 }
 std::string pickBackupFile(std::string& err) {
