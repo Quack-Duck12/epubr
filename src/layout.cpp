@@ -4,7 +4,7 @@
 #include "xml.h"
 
 namespace {
-struct Tk { uint32_t off; uint16_t len; uint8_t st; float w; bool sp, brk; };
+struct Tk { uint32_t off; uint16_t len; uint8_t st; float w; bool sp, brk; int link = -1; };
 }
 
 void layoutChapter(Fonts& F, const Chapter& ch, const LayoutIn& in, const ImgDims& dims, Layout& L) {
@@ -60,7 +60,7 @@ void layoutChapter(Fonts& F, const Chapter& ch, const LayoutIn& in, const ImgDim
                 while (p < e && *p != ' ' && *p != '\t' && *p != '\n') ++p;
                 float w = F.measure(s, p - s, st, px);
                 if (w <= avail) {
-                    toks.push_back({(uint32_t)L.pool.size(), (uint16_t)(p - s), (uint8_t)st, w, sp, false});
+                    toks.push_back({(uint32_t)L.pool.size(), (uint16_t)(p - s), (uint8_t)st, w, sp, false, r.link});
                     L.pool.append(s, p - s);
                 } else {  // overlong word: split by glyph
                     const char* q = s;
@@ -75,7 +75,7 @@ void layoutChapter(Fonts& F, const Chapter& ch, const LayoutIn& in, const ImgDim
                             if (cw + a > avail && q > c0) break;
                             cw += a; q = nx;
                         }
-                        toks.push_back({(uint32_t)L.pool.size(), (uint16_t)(q - c0), (uint8_t)st, cw, first ? sp : false, false});
+                        toks.push_back({(uint32_t)L.pool.size(), (uint16_t)(q - c0), (uint8_t)st, cw, first ? sp : false, false, r.link});
                         L.pool.append(c0, q - c0);
                         first = false;
                     }
@@ -109,7 +109,7 @@ void layoutChapter(Fonts& F, const Chapter& ch, const LayoutIn& in, const ImgDim
             uint32_t w0 = (uint32_t)L.words.size();
             for (size_t k = a; k < z; ++k) {
                 if (k > a && toks[k].sp) x += spW + extra;
-                L.words.push_back({indent + x, toks[k].off, toks[k].len, toks[k].st, (uint16_t)px});
+                L.words.push_back({indent + x, toks[k].off, toks[k].len, toks[k].st, (uint16_t)px, toks[k].link});
                 x += toks[k].w;
             }
             L.lines.push_back(Line{y, lineH, y + baseOff, w0, (uint16_t)(z - a), 0, -1, 0, 0});

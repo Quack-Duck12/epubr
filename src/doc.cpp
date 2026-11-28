@@ -15,7 +15,7 @@ struct Parser {
     std::string dir;
     Block cur;
     bool pend = false, has = false;
-    int bold = 0, ital = 0, quote = 0, pre = 0, tight = 0;
+    int bold = 0, ital = 0, quote = 0, pre = 0, tight = 0, link = -1;
     std::string bullet;
     struct L { bool ordered; int n; };
     std::vector<L> lists;
@@ -34,7 +34,7 @@ struct Parser {
     void pushBlock(Block&& b) { flush(); ch.blocks.push_back(std::move(b)); }
 
     std::string& buf(uint8_t st) {
-        if (cur.runs.empty() || cur.runs.back().st != st) { cur.runs.emplace_back(); cur.runs.back().st = st; }
+        if (cur.runs.empty() || cur.runs.back().st != st || cur.runs.back().link != link) { cur.runs.emplace_back(); cur.runs.back().st = st; cur.runs.back().link = link; }
         return cur.runs.back().text;
     }
     uint8_t style() const { return (bold > 0 ? ST_BOLD : 0) | (ital > 0 ? ST_ITALIC : 0); }
@@ -97,6 +97,7 @@ bool isCentered(const Tok& t) {
 void parseChapter(const std::string& html, const std::string& dir, Chapter& out) {
     out.blocks.clear();
     out.anchors.clear();
+    out.links.clear();
     Parser P(out, dir);
     Lexer lx(html);
     Tok t;
@@ -129,6 +130,10 @@ void parseChapter(const std::string& html, const std::string& dir, Chapter& out)
                 if (s) P.image(*s);
                 continue;
             }
+            if (n == "a" && !t.selfClose) {
+                auto* h = t.get("href");
+                if (h && !h->empty()) { out.links.push_back(*h); P.link = (int)out.links.size() - 1; }
+            }
             if (isOneOf(n, {"b", "strong"})) ++P.bold;
             else if (isOneOf(n, {"i", "em", "cite", "dfn", "var"})) ++P.ital;
             else if (n == "blockquote") { P.flush(); ++P.quote; }
@@ -157,6 +162,7 @@ void parseChapter(const std::string& html, const std::string& dir, Chapter& out)
         } else if (t.type == Tok::CLOSE) {
             for (size_t i = P.stack.size(); i-- > 0;)
                 if (P.stack[i].name == n) { P.stack.resize(i); break; }
+            if (n == "a") P.link = -1;
             if (isOneOf(n, {"b", "strong"})) { if (P.bold > 0) --P.bold; }
             else if (isOneOf(n, {"i", "em", "cite", "dfn", "var"})) { if (P.ital > 0) --P.ital; }
             else if (n == "blockquote") { P.flush(); if (P.quote > 0) --P.quote; }

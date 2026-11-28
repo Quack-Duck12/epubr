@@ -55,7 +55,7 @@ std::string resolvePath(const std::string& dir, const std::string& href) {
     return out;
 }
 
-static std::string fragOf(const std::string& href) {
+std::string fragOf(const std::string& href) {
     size_t h = href.find('#');
     return h == std::string::npos ? "" : urlDecode(href.substr(h + 1));
 }

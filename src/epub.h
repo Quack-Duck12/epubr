@@ -36,4 +36,5 @@ private:
     int spineIndex(const std::string& path) const;
 };
 
-std::string resolvePath(const std::string& dir, const std::string& href);
+std::string resolvePath(const std::string& dir, const std::string& href);  // decoded, fragment stripped
+std::string fragOf(const std::string& href);                                // decoded #fragment, "" if none

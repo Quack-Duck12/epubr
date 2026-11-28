@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <shlobj.h>
+#include <shellapi.h>
 
 static std::string pickWindowsFile(bool save, const wchar_t* filter, const wchar_t* title, const wchar_t* ext, std::string& err) {
     wchar_t buf[MAX_PATH * 4] = L"";
@@ -48,7 +49,18 @@ std::string pickFolder(std::string& err) {
 std::string pickBackupFile(std::string& err) { return pickWindowsFile(false, L"epubr backup (*.ini)\0*.ini\0All files\0*.*\0", L"Restore epubr backup", L"ini", err); }
 std::string saveBackupFile(std::string& err) { return pickWindowsFile(true, L"epubr backup (*.ini)\0*.ini\0All files\0*.*\0", L"Export epubr backup", L"ini", err); }
 bool confirmMoveBook() { return MessageBoxW(nullptr, L"Move this EPUB into your Books folder? The original file will be removed after the copy succeeds.", L"Move EPUB", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES; }
+bool openUrl(const std::string& url, std::string& err) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, nullptr, 0);
+    if (n <= 1) { err = "Bad link"; return false; }
+    std::wstring w((size_t)n, 0);
+    MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, &w[0], n);
+    if ((INT_PTR)ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL) <= 32) { err = "Could not open the link"; return false; }
+    return true;
+}
 #else
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 static std::string run(const char* cmd) {
     FILE* p = popen(cmd, "r");
     if (!p) return "";
@@ -89,6 +101,23 @@ std::string saveBackupFile(std::string& err) {
     if (system("command -v kdialog >/dev/null 2>&1") == 0)
         return run("kdialog --getsavefilename epubr-backup.ini '*.ini' 2>/dev/null");
     err = "Install zenity or kdialog to save a backup file"; return "";
+}
+bool openUrl(const std::string& url, std::string& err) {
+    if (system("command -v xdg-open >/dev/null 2>&1") != 0) { err = "Install xdg-open to open links"; return false; }
+    pid_t p = fork();
+    if (p < 0) { err = "Could not open the link"; return false; }
+    if (p == 0) {  // double fork so no zombie is left; exec directly, never through a shell
+        if (fork() == 0) {
+            int nul = open("/dev/null", O_RDWR);
+            if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); }
+            setsid();
+            execlp("xdg-open", "xdg-open", url.c_str(), (char*)nullptr);
+            _exit(127);
+        }
+        _exit(0);
+    }
+    waitpid(p, nullptr, 0);
+    return true;
 }
 bool confirmMoveBook() {
     if (system("command -v zenity >/dev/null 2>&1") == 0)
