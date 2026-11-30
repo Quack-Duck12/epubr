@@ -59,6 +59,12 @@
       <Component Id="MinizLicense" Guid="*">
         <File Source="dist\epubr\LICENSE-miniz" KeyPath="yes" />
       </Component>
+      <Component Id="LexborLicense" Guid="*">
+        <File Source="dist\epubr\LICENSE-lexbor" KeyPath="yes" />
+      </Component>
+      <Component Id="LexborNotice" Guid="*">
+        <File Source="dist\epubr\NOTICE-lexbor" KeyPath="yes" />
+      </Component>
     </ComponentGroup>
   </Fragment>
 

@@ -160,3 +160,59 @@ struct Lexer {
         return false;
     }
 };
+
+// ---- simple Unicode case mapping (ASCII, Latin-1, Latin Extended-A, Greek, Cyrillic): text-transform and small caps
+inline uint32_t upperCp(uint32_t c) {
+    if (c < 0x80) return (c >= 'a' && c <= 'z') ? c - 32 : c;
+    if (c == 0xB5) return 0x39C;
+    if (c == 0xFF) return 0x178;
+    if (c >= 0xE0 && c <= 0xFE && c != 0xF7) return c - 32;
+    if (c == 0x131) return 'I';
+    if (c == 0x17F) return 'S';
+    if (c >= 0x100 && c <= 0x17F) {
+        bool evenUpper = (c <= 0x137 || (c >= 0x14A && c <= 0x177)) && c != 0x130 && c != 0x131;
+        bool oddUpper = (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E);
+        if (evenUpper) return (c & 1) ? c - 1 : c;
+        if (oddUpper) return (c & 1) ? c : c - 1;
+        return c;
+    }
+    if (c >= 0x3B1 && c <= 0x3C9) return c == 0x3C2 ? 0x3A3 : c - 32;
+    if (c >= 0x430 && c <= 0x44F) return c - 32;
+    if (c >= 0x450 && c <= 0x45F) return c - 80;
+    return c;
+}
+inline uint32_t lowerCp(uint32_t c) {
+    if (c < 0x80) return (c >= 'A' && c <= 'Z') ? c + 32 : c;
+    if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return c + 32;
+    if (c >= 0x100 && c <= 0x17F) {
+        bool evenUpper = (c <= 0x137 || (c >= 0x14A && c <= 0x177)) && c != 0x130 && c != 0x131;
+        bool oddUpper = (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E);
+        if (evenUpper) return (c & 1) ? c : c + 1;
+        if (oddUpper) return (c & 1) ? c + 1 : c;
+        return c;
+    }
+    if (c >= 0x391 && c <= 0x3A9 && c != 0x3A2) return c + 32;
+    if (c >= 0x410 && c <= 0x42F) return c + 32;
+    if (c >= 0x400 && c <= 0x40F) return c + 80;
+    return c;
+}
+inline bool isLowerCp(uint32_t c) { return upperCp(c) != c; }
+// mode: 1 upper, 2 lower, 3 capitalize (first letter of each space separated word)
+inline std::string mapCase(const char* s, size_t n, int mode) {
+    std::string o;
+    o.reserve(n);
+    const char* p = s;
+    const char* e = s + n;
+    bool start = true;
+    while (p < e) {
+        uint32_t c = u8next(p, e);
+        bool ws = c == ' ' || c == '\n' || c == '\t' || c == 0xA0;
+        uint32_t r = c;
+        if (mode == 1) r = upperCp(c);
+        else if (mode == 2) r = lowerCp(c);
+        else if (mode == 3 && start && !ws) r = upperCp(c);
+        start = ws;
+        putUtf8(o, r);
+    }
+    return o;
+}

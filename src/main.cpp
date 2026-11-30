@@ -2,7 +2,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
+#include <exception>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -22,6 +24,8 @@
 #include "font.h"
 #include "icon_data.h"
 #include "layout.h"
+#include "log.h"
+#include "pathutil.h"
 #include "xml.h"
 
 namespace {
@@ -51,6 +55,7 @@ struct Recent {
     std::string author{}, cat{}, tags{}, series{};  // tags: comma separated
     float seriesNo = 0;
     long long last = 0, added = 0;          // unix time last read / added to library
+    std::string pkey{};                     // cached pu::key(path), for comparing paths
 };
 struct CoverTex { Texture2D t{}; unsigned long long used = 0; };
 struct TextMap { std::string txt; std::vector<uint32_t> woff; std::vector<int> wline; bool valid = false; };
@@ -141,6 +146,9 @@ struct App {
     // settings
     std::string booksDirSetting, setPath;  // "" = default ~/Books
     bool scanSub = true, resetOn = false;
+    CssCachePtr css;            // parsed stylesheets of the open book
+    bool bookCss = true;        // follow the book's own formatting (its CSS)
+    int themeFirst = 0, themeSeen = -1;  // theme strip in View: first visible card, last theme shown
 
     // links
     int overLink = -1, pressLink = -1;
@@ -184,13 +192,27 @@ void toast(const std::string& s) { A.toastMsg = s; A.toastUntil = GetTime() + 1.
 std::string configDir() {
     std::string d;
 #ifdef _WIN32
-    if (const char* a = getenv("APPDATA")) d = std::string(a) + "/epubr";
+    std::string a = pu::getenvUtf8("APPDATA");
+    if (!a.empty()) d = a + "/epubr";
 #else
-    if (const char* x = getenv("XDG_CONFIG_HOME")) d = std::string(x) + "/epubr";
-    else if (const char* h = getenv("HOME")) d = std::string(h) + "/.config/epubr";
+    std::string x = pu::getenvUtf8("XDG_CONFIG_HOME"), h = pu::getenvUtf8("HOME");
+    if (!x.empty()) d = x + "/epubr";
+    else if (!h.empty()) d = h + "/.config/epubr";
 #endif
     return d;
 }
+
+bool samePath(const std::string& a, const std::string& b) { return a == b || pu::key(a) == pu::key(b); }
+Recent* findRecKey(const std::string& p) {
+    std::string k = pu::key(p);
+    for (auto& e : A.saved) {
+        if (e.pkey.empty()) e.pkey = pu::key(e.path);
+        if (e.pkey == k) return &e;
+    }
+    return nullptr;
+}
+bool isIgnored(const std::string& p) { for (auto& i : A.ignored) if (samePath(i, p)) return true; return false; }
+void unignore(const std::string& p) { A.ignored.erase(std::remove_if(A.ignored.begin(), A.ignored.end(), [&](const std::string& i) { return samePath(i, p); }), A.ignored.end()); }
 
 std::string baseName(const std::string& p) {
     size_t s = p.find_last_of("/\\");
@@ -290,7 +312,7 @@ void loadThemes() {
     std::error_code ec;
     std::string cd = themesDir();
     if (!cd.empty()) dirs.push_back(fs::u8path(cd));
-    fs::path ex = fs::u8path(GetApplicationDirectory()) / "themes";  // themes next to the program work too
+    fs::path ex = pu::toPath(pu::exeDir()) / "themes";  // themes next to the program work too
     if (fs::is_directory(ex, ec) && (dirs.empty() || !fs::equivalent(ex, dirs[0], ec))) dirs.push_back(ex);
     std::vector<Theme> out;
     for (size_t di = 0; di < dirs.size(); ++di) {
@@ -356,7 +378,7 @@ std::string iniUnescape(const std::string& in) {
 }
 using Ini = std::map<std::string, std::map<std::string, std::string>>;
 Ini parseIni(const std::string& path) {
-    Ini ini; std::ifstream in(path); std::string line, section;
+    Ini ini; std::ifstream in(pu::toPath(path)); std::string line, section;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty() || line[0] == ';' || line[0] == '#') continue;
@@ -371,7 +393,7 @@ std::string iniGet(const Ini& ini, const std::string& sec, const std::string& ke
     auto b = a->second.find(key); return b == a->second.end() ? def : b->second;
 }
 void loadLegacyState(const std::string& path) {
-    std::ifstream in(path); std::string line;
+    std::ifstream in(pu::toPath(path)); std::string line;
     while (std::getline(in, line)) {
         std::vector<std::string> f; std::stringstream ss(line); std::string x;
         while (std::getline(ss, x, '\t')) f.push_back(x);
@@ -384,7 +406,7 @@ void loadLegacyState(const std::string& path) {
     }
 }
 bool loadIniState(const std::string& path) {
-    std::ifstream check(path); std::string first; std::getline(check, first);
+    std::ifstream check(pu::toPath(path)); std::string first; std::getline(check, first);
     if (first != "; epubr state file - version 2") return false;
     Ini ini = parseIni(path);
     auto num = [&](const std::string& k, int d) { return atoi(iniGet(ini, "settings", k, std::to_string(d)).c_str()); };
@@ -393,6 +415,7 @@ bool loadIniState(const std::string& path) {
         int ti = themeIndex(iniUnescape(iniGet(ini, "settings", "theme_name")));
         A.theme = ti >= 0 ? ti : std::clamp(num("theme", 0), 0, (int)THEMES.size() - 1);
     }
+    A.bookCss = num("book_css", 1) != 0;
     A.booksDirSetting = hexDecode(iniGet(ini, "settings", "books_dir"));
     A.scanSub = num("books_subfolders", 1) != 0;
     A.fonts.setSans(num("sans", 0) != 0);
@@ -423,19 +446,41 @@ bool loadIniState(const std::string& path) {
     return true;
 }
 void saveState();
+// Entries saved in the wrong encoding (Windows ANSI instead of UTF-8, from older versions) are converted, and
+// entries that became duplicates of each other are merged.
+void repairLoadedPaths() {
+    auto fix = [](std::string& p, const char* what) {
+        if (pu::validUtf8(p)) return;
+        std::string f = pu::repair(p);
+        if (f != p) { elog::info(std::string("Converted a ") + what + " path from the ANSI code page to UTF-8: " + pu::escapeBytes(p) + " -> " + f); p = f; }
+        else elog::warn(std::string("A ") + what + " path is not valid UTF-8 and could not be converted: " + pu::escapeBytes(p));
+    };
+    for (auto& e : A.saved) { fix(e.path, "library"); e.pkey.clear(); }
+    for (auto& m : A.marks) fix(m.path, "bookmark");
+    for (auto& p : A.ignored) fix(p, "ignored-book");
+    fix(A.booksDirSetting, "Books folder");
+    for (size_t i = 0; i < A.saved.size(); ++i)
+        for (size_t j = i + 1; j < A.saved.size();) {
+            if (pu::key(A.saved[i].path) != pu::key(A.saved[j].path)) { ++j; continue; }
+            Recent& keep = A.saved[i]; Recent& drop = A.saved[j];
+            if (drop.last > keep.last || (drop.last == keep.last && drop.prog > keep.prog)) { Recent t = drop; drop = keep; keep = t; }
+            elog::info("Merged a duplicate library entry: " + keep.path);
+            A.saved.erase(A.saved.begin() + j);
+        }
+}
 void loadState() {
     std::string dir = configDir(); if (dir.empty()) return;
-    MakeDirectory(dir.c_str());
+    std::error_code mec; std::filesystem::create_directories(pu::toPath(dir), mec);
     A.statePath = dir + "/state.ini";
-    if (loadIniState(A.statePath)) return;
+    if (loadIniState(A.statePath)) { repairLoadedPaths(); return; }
     std::string legacy = dir + "/state.txt";
-    if (std::ifstream(A.statePath).good()) { toast("State file format not recognized; defaults loaded"); return; }
-    if (std::ifstream(legacy).good()) { loadLegacyState(legacy); saveState(); }
+    if (std::ifstream(pu::toPath(A.statePath)).good()) { elog::warn("State file format not recognized; defaults loaded"); toast("State file format not recognized; defaults loaded"); return; }
+    if (std::ifstream(pu::toPath(legacy)).good()) { loadLegacyState(legacy); repairLoadedPaths(); saveState(); }
 }
 std::string serializeState() {
     std::ostringstream out;
     out << "; epubr state file - version 2\n; UTF-8 text; paths are hex-encoded; text values use backslash escapes\n";
-    out << "[settings]\n" << "font_size=" << A.fontPt << "\ntheme=" << A.theme << "\ntheme_name=" << iniEscape(TH().name) << "\nbooks_dir=" << hexEncode(A.booksDirSetting) << "\nbooks_subfolders=" << (A.scanSub ? 1 : 0) << "\nsans=" << (A.fonts.isSans() ? 1 : 0)
+    out << "[settings]\n" << "font_size=" << A.fontPt << "\ntheme=" << A.theme << "\ntheme_name=" << iniEscape(TH().name) << "\nbook_css=" << (A.bookCss ? 1 : 0) << "\nbooks_dir=" << hexEncode(A.booksDirSetting) << "\nbooks_subfolders=" << (A.scanSub ? 1 : 0) << "\nsans=" << (A.fonts.isSans() ? 1 : 0)
         << "\nline_spacing=" << std::fixed << std::setprecision(2) << A.spacing << "\ncolumn_width=" << A.colIdx
         << "\njustify=" << (A.justify ? 1 : 0) << "\nsmooth_scroll=" << (A.smooth ? 1 : 0)
         << "\npin_toolbar=" << (A.pinBar ? 1 : 0) << "\npage_layout=" << A.dualMode << "\nhome_sort=" << A.sortMode
@@ -459,7 +504,7 @@ void saveState() {
     if (A.book) {
         float frac = A.lay.height > 0 ? A.scroll / A.lay.height : 0;
         Recent* e = nullptr;
-        for (auto& r : A.saved) if (r.path == A.bookPath) { e = &r; break; }
+        for (auto& r : A.saved) if (samePath(r.path, A.bookPath)) { e = &r; break; }
         if (!e) {
             A.saved.push_back(Recent{A.bookPath, A.book->title, A.chap, frac, progress()});
             e = &A.saved.back();
@@ -469,17 +514,18 @@ void saveState() {
         if (!A.book->author.empty()) e->author = A.book->author;
     }
     std::string data = serializeState(), old;
-    { std::ifstream in(A.statePath, std::ios::binary); if (in) { std::ostringstream ss; ss << in.rdbuf(); old = ss.str(); } }
+    { std::ifstream in(pu::toPath(A.statePath), std::ios::binary); if (in) { std::ostringstream ss; ss << in.rdbuf(); old = ss.str(); } }
     if (old == data) return;
     if (!old.empty()) {
-        std::string dir = configDir() + "/backups"; MakeDirectory(dir.c_str());
+        std::string dir = configDir() + "/backups"; { std::error_code dec; std::filesystem::create_directories(pu::toPath(dir), dec); }
         std::string backup = dir + "/state-latest.ini";
-        std::error_code ec; std::filesystem::copy_file(std::filesystem::u8path(A.statePath), std::filesystem::u8path(backup), std::filesystem::copy_options::overwrite_existing, ec);
+        std::error_code ec; std::filesystem::copy_file(pu::toPath(A.statePath), pu::toPath(backup), std::filesystem::copy_options::overwrite_existing, ec);
     }
     std::string tmp = A.statePath + ".tmp";
-    { std::ofstream out(tmp, std::ios::binary | std::ios::trunc); out << data; if (!out) return; }
-    std::error_code ec; std::filesystem::remove(std::filesystem::u8path(A.statePath), ec); ec.clear();
-    std::filesystem::rename(std::filesystem::u8path(tmp), std::filesystem::u8path(A.statePath), ec);
+    { std::ofstream out(pu::toPath(tmp), std::ios::binary | std::ios::trunc); out << data; if (!out) { elog::error("Could not write the state file: " + tmp); return; } }
+    std::error_code ec; std::filesystem::remove(pu::toPath(A.statePath), ec); ec.clear();
+    std::filesystem::rename(pu::toPath(tmp), pu::toPath(A.statePath), ec);
+    if (ec) elog::error("Could not replace the state file: " + ec.message());
 }
 
 // ---------------------------------------------------------------- images
@@ -613,7 +659,18 @@ void openChapter(int idx, float frac = 0, const std::string& frag = "", bool end
     std::string html;
     A.book->read(A.book->spine[idx], html);
     size_t sl = A.book->spine[idx].rfind('/');
-    parseChapter(html, sl == std::string::npos ? "" : A.book->spine[idx].substr(0, sl), A.doc);
+    if (!A.css) A.css = makeCssCache();
+    DocEnv env;
+    env.read = [](const std::string& p, std::string& out) { return A.book && A.book->read(p, out); };
+    env.css = A.css.get();
+    env.useBookCss = A.bookCss;
+    try {
+        parseChapter(html, sl == std::string::npos ? "" : A.book->spine[idx].substr(0, sl), A.doc, env);
+    } catch (const std::exception& ex) {
+        elog::error("Could not format chapter " + std::to_string(idx + 1) + " of \"" + A.book->title + "\": " + ex.what());
+        A.doc = Chapter();
+        toast("This chapter could not be formatted");
+    }
     clearImages();
     relayout(frac);
     if (!frag.empty()) {
@@ -637,16 +694,22 @@ void gotoChapter(int idx, bool end = false) {
 }
 
 bool openBook(const std::string& argPath) {
-    std::string path = argPath;
-    char buf[4096];
-#ifdef _WIN32
-    if (_fullpath(buf, argPath.c_str(), sizeof buf)) path = buf;
-#else
-    if (realpath(argPath.c_str(), buf)) path = buf;
-#endif
+    std::string path = pu::absolute(argPath);
+    if (!pu::exists(path)) {  // a path saved in the wrong encoding by an older version: try its converted form
+        std::string fixed = pu::repair(path);
+        if (fixed != path && pu::exists(fixed)) { elog::info("Opening a book through a converted path: " + pu::escapeBytes(path) + " -> " + fixed); path = fixed; }
+    }
     auto nb = std::make_unique<Epub>();
     std::string err;
-    if (!nb->load(path.c_str(), err)) {
+    bool loaded = false;
+    try { loaded = nb->load(path.c_str(), err); }
+    catch (const std::exception& ex) { err = "Could not read this EPUB"; nb->detail = std::string("exception: ") + ex.what(); }
+    catch (...) { err = "Could not read this EPUB"; nb->detail = "unknown exception"; }
+    if (!loaded) {
+        std::string why;
+        bool ex = pu::exists(path, &why);
+        elog::error("Cannot open book: " + err + " | path=" + path + " | bytes=" + pu::escapeBytes(path) + " | utf8=" + (pu::validUtf8(path) ? "valid" : "INVALID") +
+                    " | exists=" + (ex ? "yes" : "no (" + why + ")") + (nb->detail.empty() ? "" : " | " + nb->detail));
         A.err = err + ": " + path;
         toast(err);
         A.dirty = true;
@@ -658,10 +721,7 @@ bool openBook(const std::string& argPath) {
     A.err.clear();
     A.book = std::move(nb);
     A.bookPath = path;
-    {
-        std::ifstream f(path, std::ios::binary | std::ios::ate);
-        A.bookBytes = f ? (long long)f.tellg() : 0;
-    }
+    A.bookBytes = pu::fileSize(path);
     A.cum.clear();
     A.total = 0;
     for (double s : A.book->sizes) { A.cum.push_back(A.total); A.total += s; }
@@ -669,10 +729,10 @@ bool openBook(const std::string& argPath) {
     float frac = 0;
     {
         long long now = (long long)time(nullptr);
-        Recent* e = nullptr;
-        for (auto& r : A.saved) if (r.path == path) { e = &r; break; }
+        Recent* e = findRecKey(path);
+        if (e && e->path != path) { e->path = path; e->pkey.clear(); }   // same file, spelled differently: use the real spelling
         if (!e) {
-            A.ignored.erase(std::remove(A.ignored.begin(), A.ignored.end(), path), A.ignored.end());
+            unignore(path);
             A.saved.push_back(Recent{path, A.book->title, 0, 0.0f, 0.0f});
             e = &A.saved.back();
             e->added = now;
@@ -684,6 +744,7 @@ bool openBook(const std::string& argPath) {
     }
     A.focus = 0; A.menuOn = A.editOn = A.linkOn = false;
     A.back.clear();
+    A.css.reset();
     closePanel();
     A.findQ.clear();
     A.lay.height = 0;
@@ -703,11 +764,11 @@ void openDialog() {
 
 std::string defaultBooksDirectory() {
 #ifdef _WIN32
-    const char* home = getenv("USERPROFILE");
+    std::string home = pu::getenvUtf8("USERPROFILE");
 #else
-    const char* home = getenv("HOME");
+    std::string home = pu::getenvUtf8("HOME");
 #endif
-    return home ? std::string(home) + "/Books" : std::string();
+    return home.empty() ? std::string() : home + "/Books";
 }
 std::string booksDirectory() { return A.booksDirSetting.empty() ? defaultBooksDirectory() : A.booksDirSetting; }
 std::string uniqueBookDestination(const std::string& source) {
@@ -737,8 +798,8 @@ void putCurrentBookInBooks(bool moveFile) {
         if (ec) { fs::remove(fs::u8path(destPath)); toast("Copied, but could not remove original: " + ec.message()); return; }
     }
     saveState();
-    for (auto& e : A.saved) if (e.path == oldPath) e.path = destPath;
-    for (auto& m : A.marks) if (m.path == oldPath) m.path = destPath;
+    for (auto& e : A.saved) if (samePath(e.path, oldPath)) { e.path = destPath; e.pkey.clear(); }
+    for (auto& m : A.marks) if (samePath(m.path, oldPath)) m.path = destPath;
     A.book.reset();
     if (openBook(destPath)) { saveState(); toast(moveFile ? "Book moved to your Books folder" : "Book copied to your Books folder"); }
     else toast("Book was copied, but could not be reopened");
@@ -747,18 +808,18 @@ void exportBackup() {
     saveState(); std::string err, dest = saveBackupFile(err);
     if (dest.empty()) { if (!err.empty()) toast(err); return; }
     std::error_code ec;
-    std::filesystem::copy_file(std::filesystem::u8path(A.statePath), std::filesystem::u8path(dest), std::filesystem::copy_options::overwrite_existing, ec);
+    std::filesystem::copy_file(pu::toPath(A.statePath), pu::toPath(dest), std::filesystem::copy_options::overwrite_existing, ec);
     toast(ec ? "Backup export failed: " + ec.message() : "Backup exported");
 }
 void restoreBackup() {
     std::string err, src = pickBackupFile(err);
     if (src.empty()) { if (!err.empty()) toast(err); return; }
-    std::ifstream in(std::filesystem::u8path(src)); std::string header; std::getline(in, header);
+    std::ifstream in(pu::toPath(src)); std::string header; std::getline(in, header);
     if (header != "; epubr state file - version 2") { toast("This is not a supported epubr backup"); return; }
     std::string currentPath = A.book ? A.bookPath : std::string();
     saveState();
     std::error_code ec;
-    std::filesystem::copy_file(std::filesystem::u8path(src), std::filesystem::u8path(A.statePath), std::filesystem::copy_options::overwrite_existing, ec);
+    std::filesystem::copy_file(pu::toPath(src), pu::toPath(A.statePath), std::filesystem::copy_options::overwrite_existing, ec);
     if (ec) { toast("Backup restore failed: " + ec.message()); return; }
     A.book.reset(); A.saved.clear(); A.marks.clear(); A.ignored.clear();
     A.fontPt = 20; A.theme = 0; A.fonts.setSans(false); A.spacing = 1.5f; A.colIdx = 1; A.booksDirSetting.clear(); A.scanSub = true;
@@ -782,7 +843,7 @@ void utf8Pop(std::string& s) {
     while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) --n;
     s.erase(n);
 }
-Recent* findRec(const std::string& p) { for (auto& e : A.saved) if (e.path == p) return &e; return nullptr; }
+Recent* findRec(const std::string& p) { return findRecKey(p); }
 int statusOf(const Recent& e) { return e.prog >= 0.97f ? 2 : (e.prog > 0.004f || e.chap > 0 || e.frac > 0.01f) ? 1 : 0; }
 std::vector<std::string> splitTags(const std::string& t) {
     std::vector<std::string> v;
@@ -816,30 +877,99 @@ std::vector<std::string> valuesOf(int dim) {
     std::sort(v.begin(), v.end(), [](const std::string& a, const std::string& b) { return lc(a) < lc(b); });
     return v;
 }
+// ---- series hierarchy: "Warhammer.Warhammer 40,000.Horus Heresy" is a series, inside a series, inside a series.
+// A dot separates levels unless it is followed by a space ("Dr. Who") or sits between digits ("Vol 1.5").
+std::vector<std::string> seriesParts(const std::string& s) {
+    std::vector<std::string> v;
+    std::string cur;
+    auto push = [&]() {
+        size_t a = cur.find_first_not_of(" \t"), b = cur.find_last_not_of(" \t");
+        if (a != std::string::npos) v.push_back(cur.substr(a, b - a + 1));
+        cur.clear();
+    };
+    for (size_t i = 0; i < s.size(); ++i) {
+        char c = s[i];
+        bool sep = c == '.' && i + 1 < s.size() && s[i + 1] != ' ' && s[i + 1] != '\t' &&
+                   !(i > 0 && std::isdigit((unsigned char)s[i - 1]) && std::isdigit((unsigned char)s[i + 1]));
+        if (sep) push(); else cur += c;
+    }
+    push();
+    return v;
+}
+std::string seriesJoin(const std::vector<std::string>& v, size_t n) {
+    std::string o;
+    for (size_t i = 0; i < n && i < v.size(); ++i) { if (i) o += '.'; o += v[i]; }
+    return o;
+}
+bool seriesUnder(const std::string& series, const std::string& prefix) {  // is `series` the prefix series or inside it?
+    auto a = seriesParts(series), p = seriesParts(prefix);
+    if (p.empty() || a.size() < p.size()) return false;
+    for (size_t i = 0; i < p.size(); ++i) if (lc(a[i]) != lc(p[i])) return false;
+    return true;
+}
+// natural order: "Book 2" before "Book 10"
+int natCmp(const std::string& x, const std::string& y) {
+    size_t i = 0, j = 0;
+    while (i < x.size() && j < y.size()) {
+        if (std::isdigit((unsigned char)x[i]) && std::isdigit((unsigned char)y[j])) {
+            size_t a = i, b = j;
+            while (a < x.size() && x[a] == '0') ++a;
+            while (b < y.size() && y[b] == '0') ++b;
+            size_t ea = a, eb = b;
+            while (ea < x.size() && std::isdigit((unsigned char)x[ea])) ++ea;
+            while (eb < y.size() && std::isdigit((unsigned char)y[eb])) ++eb;
+            if (ea - a != eb - b) return ea - a < eb - b ? -1 : 1;
+            int c = x.compare(a, ea - a, y, b, eb - b);
+            if (c) return c < 0 ? -1 : 1;
+            i = ea; j = eb;
+        } else {
+            char cx = (char)std::tolower((unsigned char)x[i]), cy = (char)std::tolower((unsigned char)y[j]);
+            if (cx != cy) return cx < cy ? -1 : 1;
+            ++i; ++j;
+        }
+    }
+    return (x.size() - i) == (y.size() - j) ? 0 : (x.size() - i) < (y.size() - j) ? -1 : 1;
+}
+int cmpSeries(const std::string& a, const std::string& b) {  // level by level
+    auto pa = seriesParts(a), pb = seriesParts(b);
+    for (size_t i = 0; i < pa.size() && i < pb.size(); ++i) { int c = natCmp(pa[i], pb[i]); if (c) return c; }
+    return pa.size() == pb.size() ? 0 : pa.size() < pb.size() ? -1 : 1;
+}
+
 bool matchesFilter(const Recent& e, const std::string& q) {
     const std::string& f = A.hVal;
     if (!f.empty()) {
         if (A.hDim == 0) { int st = statusOf(e); if ((f == "#reading" && st != 1) || (f == "#unread" && st != 0) || (f == "#finished" && st != 2)) return false; }
         else if (A.hDim == 1) { if (f == "#none" ? !e.cat.empty() : lc(e.cat) != lc(f)) return false; }
         else if (A.hDim == 2) { if (f == "#none" ? !e.tags.empty() : !hasTag(e, f)) return false; }
-        else if (A.hDim == 3) { if (f == "#none" ? !e.series.empty() : lc(e.series) != lc(f)) return false; }
+        else if (A.hDim == 3) { if (f == "#none" ? !e.series.empty() : !seriesUnder(e.series, f)) return false; }
     }
     return q.empty() || lc(e.title + "\n" + e.author + "\n" + e.cat + "\n" + e.tags + "\n" + e.series).find(q) != std::string::npos;
 }
 void fixFilter() {  // a chip whose books are gone falls back to All
     if (A.hVal.empty() || A.hVal[0] == '#') return;
+    if (A.hDim == 3) {  // a series path stays while any book is inside it
+        for (auto& e : A.saved) if (seriesUnder(e.series, A.hVal)) return;
+        A.hVal.clear();
+        return;
+    }
     auto v = valuesOf(A.hDim);
     for (auto& x : v) if (lc(x) == lc(A.hVal)) return;
     A.hVal.clear();
 }
-std::string absPath(const std::string& p) {
-    char buf[4096];
-#ifdef _WIN32
-    if (_fullpath(buf, p.c_str(), sizeof buf)) return buf;
-#else
-    if (realpath(p.c_str(), buf)) return buf;
-#endif
-    return p;
+std::string absPath(const std::string& p) { return pu::absolute(p); }
+
+// Does a library entry's file exist? Also heals entries stored in the wrong encoding, and logs why a file is missing (once).
+bool libFileExists(Recent& e) {
+    if (!pu::validUtf8(e.path)) {
+        std::string f = pu::repair(e.path);
+        if (f != e.path) { elog::info("Converted a library path from the ANSI code page to UTF-8: " + pu::escapeBytes(e.path) + " -> " + f); e.path = f; e.pkey.clear(); markSave(); }
+    }
+    std::string why;
+    if (pu::exists(e.path, &why)) return true;
+    elog::warnOnce("missing:" + pu::key(e.path), "Library file not found: " + e.path + " | bytes=" + pu::escapeBytes(e.path) +
+                   " | utf8=" + (pu::validUtf8(e.path) ? "valid" : "INVALID") + " | " + why);
+    return false;
 }
 void goHome() {
     if (!A.book) return;
@@ -856,17 +986,21 @@ void goHome() {
     A.pageTops.clear();
     A.maxScroll = A.scroll = A.target = 0;
     A.back.clear();
+    A.css.reset();
     SetWindowTitle("epubr");
     A.dirty = true;
 }
 void addFolder(const std::string& dir, bool quiet = false, bool recursive = true) {
     if (!quiet) A.importQuiet = false;                       // a manual import always reports
     else if (A.importQ.empty()) A.importQuiet = true;
-    FilePathList fl = LoadDirectoryFilesEx(dir.c_str(), ".epub", recursive);
-    for (unsigned i = 0; i < fl.count; ++i) A.importQ.push_back(fl.paths[i]);
-    unsigned n = fl.count;
-    UnloadDirectoryFiles(fl);
-    if (n == 0 && !quiet) toast("No .epub files found");
+    std::string err;
+    int skipped = 0;
+    std::vector<std::string> found = pu::scanEpubs(dir, recursive, &err, &skipped);   // wide-character safe, UTF-8 results
+    if (!err.empty()) elog::warnOnce("scan:" + dir, "Could not scan " + dir + ": " + err);
+    if (skipped) elog::warnOnce("scanskip:" + dir, "Scan of " + dir + " skipped " + std::to_string(skipped) + " entr" + (skipped == 1 ? "y" : "ies") + " it could not read");
+    if (!quiet) elog::info("Scanned " + dir + (recursive ? " (with subfolders)" : "") + ": " + std::to_string(found.size()) + " .epub file(s)");
+    for (auto& f : found) A.importQ.push_back(f);
+    if (found.empty() && !quiet) toast(err.empty() ? "No .epub files found" : "Could not read that folder");
     A.dirty = true;
 }
 void folderDialog() {
@@ -882,12 +1016,14 @@ void pumpImport() {  // a few ms per frame so a big folder never freezes the win
     while (!A.importQ.empty() && GetTime() - t0 < 0.006) {
         std::string p = absPath(A.importQ.back());
         A.importQ.pop_back();
-        bool wasIgnored = std::find(A.ignored.begin(), A.ignored.end(), p) != A.ignored.end();
-        if (wasIgnored) { if (A.importQuiet) continue; A.ignored.erase(std::remove(A.ignored.begin(), A.ignored.end(), p), A.ignored.end()); }
+        bool wasIgnored = isIgnored(p);
+        if (wasIgnored) { if (A.importQuiet) continue; unignore(p); }
         if (findRec(p)) continue;
         Epub ep;
         std::string err;
-        if (!ep.load(p.c_str(), err, true)) continue;
+        bool okLoad = false;
+        try { okLoad = ep.load(p.c_str(), err, true); } catch (const std::exception& ex) { err = std::string("exception: ") + ex.what(); } catch (...) { err = "unknown exception"; }
+        if (!okLoad) { elog::warnOnce("import:" + pu::key(p), "Skipped an unreadable book while importing: " + p + " | " + err + (ep.detail.empty() ? "" : " | " + ep.detail) + " | bytes=" + pu::escapeBytes(p)); continue; }
         Recent r{p, ep.title == "Untitled" ? baseName(p) : ep.title, 0, 0.0f, 0.0f};
         r.author = ep.author; r.series = ep.series; r.seriesNo = ep.seriesNo; r.added = now;
         A.saved.push_back(r);
@@ -911,7 +1047,7 @@ void autoScan() {
 #ifndef _WIN32
     if (A.booksDirSetting.empty() && home != "/Books") dirs.push_back("/Books");
 #endif
-    for (auto& d : dirs) if (DirectoryExists(d.c_str())) addFolder(d, true, A.scanSub);
+    for (auto& d : dirs) if (pu::isDir(d)) addFolder(d, true, A.scanSub);
 }
 
 void applyBooksPath() {
@@ -972,9 +1108,9 @@ void resetLibrary() {
     A.dirty = true;
 }
 void removeBook(const std::string& p) {
-    if (std::find(A.ignored.begin(), A.ignored.end(), p) == A.ignored.end()) A.ignored.push_back(p);  // scans must not bring it back
-    A.saved.erase(std::remove_if(A.saved.begin(), A.saved.end(), [&](const Recent& e) { return e.path == p; }), A.saved.end());
-    A.marks.erase(std::remove_if(A.marks.begin(), A.marks.end(), [&](const Mark& m) { return m.path == p; }), A.marks.end());
+    if (!isIgnored(p)) A.ignored.push_back(p);  // scans must not bring it back
+    A.saved.erase(std::remove_if(A.saved.begin(), A.saved.end(), [&](const Recent& e) { return samePath(e.path, p); }), A.saved.end());
+    A.marks.erase(std::remove_if(A.marks.begin(), A.marks.end(), [&](const Mark& m) { return samePath(m.path, p); }), A.marks.end());
     auto it = A.covers.find(p);
     if (it != A.covers.end()) { if (it->second.t.id) UnloadTexture(it->second.t); A.covers.erase(it); }
     fixFilter();
@@ -1097,8 +1233,14 @@ void seekBook(float f) {
 }
 
 // ---------------------------------------------------------------- text map, hit testing, copy
-float wordW(const Word& w) { return A.fonts.measure(A.lay.pool.data() + w.off, w.len, w.style, w.px); }
-float prefixW(const Word& w, int bytes) { return A.fonts.measure(A.lay.pool.data() + w.off, (size_t)bytes, w.style, w.px); }
+// Small-caps pieces are stored in their original case and drawn as capitals; measure what is drawn.
+float measureWord(const Word& w, size_t bytes) {
+    const char* s = A.lay.pool.data() + w.off;
+    if (w.style & ST_UC) { std::string u = mapCase(s, bytes, 1); return A.fonts.measure(u.data(), u.size(), w.style, w.px); }
+    return A.fonts.measure(s, bytes, w.style, w.px);
+}
+float wordW(const Word& w) { return measureWord(w, w.len); }
+float prefixW(const Word& w, int bytes) { return measureWord(w, (size_t)bytes); }
 
 void ensureMap() {
     if (A.tmap.valid) return;
@@ -1138,7 +1280,7 @@ int charAt(const Word& w, float rel) {
     while (p < e) {
         const char* q = p;
         uint32_t cp = u8next(q, e);
-        float a = A.fonts.adv(w.style, w.px, cp);
+        float a = A.fonts.adv(w.style, w.px, (w.style & ST_UC) ? upperCp(cp) : cp);
         if (rel < acc + a * 0.5f) return (int)(p - s);
         acc += a;
         p = q;
@@ -1376,7 +1518,7 @@ void addMark() {
     if (!A.book) return;
     float frac = A.lay.height > 0 ? A.scroll / A.lay.height : 0;
     for (auto& m : A.marks)
-        if (m.path == A.bookPath && m.chap == A.chap && std::fabs(m.frac - frac) < 0.02f) { toast("Already bookmarked here"); return; }
+        if (samePath(m.path, A.bookPath) && m.chap == A.chap && std::fabs(m.frac - frac) < 0.02f) { toast("Already bookmarked here"); return; }
     char buf[32];
     snprintf(buf, sizeof buf, "  p.%d", curPage());
     A.marks.insert(A.marks.begin(), Mark{A.bookPath, A.chap, frac, chapterTitle() + buf});
@@ -1657,11 +1799,19 @@ void drawLines(float docTop, float docBot, float screenTop, float ox) {
             for (uint32_t i = ln.w0; i < ln.w0 + ln.n; ++i) {
                 const Word& w = L.words[i];
                 float by = ln.base - docTop + screenTop;
-                A.fonts.draw(L.pool.data() + w.off, w.len, ox + w.x, by, w.style, w.px, w.link >= 0 ? t.accent : t.fg);
-                if (w.link >= 0) {  // underline, carried across the space to the next word of the same link
+                if (w.style & ST_SUP) by -= w.px * 0.45f;       // superscript / subscript: raise or lower the baseline
+                else if (w.style & ST_SUB) by += w.px * 0.25f;
+                Color tc = w.link >= 0 ? t.accent : t.fg;
+                if (w.style & ST_UC) {
+                    std::string up = mapCase(L.pool.data() + w.off, w.len, 1);
+                    A.fonts.draw(up.data(), up.size(), ox + w.x, by, w.style, w.px, tc);
+                } else A.fonts.draw(L.pool.data() + w.off, w.len, ox + w.x, by, w.style, w.px, tc);
+                if (w.style & (ST_UNDER | ST_STRIKE)) {  // text-decoration from the book, joined across the space to the next word
                     float x1 = ox + w.x + wordW(w);
-                    if (i + 1 < ln.w0 + ln.n && L.words[i + 1].link == w.link) x1 = ox + L.words[i + 1].x;
-                    fill(ox + w.x, std::floor(by + w.px * 0.14f), x1 - (ox + w.x), std::max(1.0f, A.dpi), al(t.accent, 200));
+                    if (i + 1 < ln.w0 + ln.n && (L.words[i + 1].style & w.style & (ST_UNDER | ST_STRIKE))) x1 = ox + L.words[i + 1].x;
+                    float th = std::max(1.0f, A.dpi);
+                    if (w.style & ST_UNDER) fill(ox + w.x, std::floor(by + w.px * 0.14f), x1 - (ox + w.x), th, tc);
+                    if (w.style & ST_STRIKE) fill(ox + w.x, std::floor(by - w.px * 0.3f), x1 - (ox + w.x), th, tc);
                 }
             }
         }
@@ -1838,27 +1988,45 @@ void drawToc() {
 void panelView() {
     const Theme& t = TH();
     float u = A.uiPx, pad = u * 1.1f, gap = u * 0.6f, cardH = u * 4.6f, row = u * 2.4f;
-    int nth = (int)THEMES.size(), tcols = 4, trows = (nth + tcols - 1) / tcols;
-    float cardsH = trows * cardH + (trows - 1) * gap;
-    float h = pad + u * 1.7f + cardsH + u * 0.8f + u * 1.7f + row + u * 0.8f + u * 1.7f + row + u * 0.8f + u * 1.7f + row + u * 0.2f + u * 1.3f + pad;
+    int nth = (int)THEMES.size(), vis = std::min(3, nth);
+    float h = pad + u * 1.7f + cardH + u * 0.8f + u * 1.7f + row + u * 0.8f + u * 1.7f + row + u * 0.8f + u * 1.7f + row + u * 0.2f + u * 1.3f + pad;
     Rectangle r = beginPanel(P_VIEW, u * 25, h);
     float x = r.x + pad, iw = r.width - pad * 2, y = r.y + pad - A.pScroll;
     section("THEME", x, y);
     y += u * 1.7f;
-    float cw = (iw - gap * (tcols - 1)) / tcols;
-    for (int i = 0; i < nth; ++i) {
-        Rectangle c{x + (i % tcols) * (cw + gap), y + (i / tcols) * (cardH + gap), cw, cardH};
-        const Theme& ti = THEMES[i];
-        bool on = i == A.theme, hv = inR(c);
-        if (hv) A.hand = true;
-        rr(c, u * 0.6f, ti.bg);
-        rrl(c, u * 0.6f, on ? std::max(2.0f, A.dpi * 2) : std::max(1.0f, A.dpi), on ? t.accent : al(t.dim, 130));
-        labelC("Aa", c.x + c.width / 2, c.y + u * 0.3f, u * 2.2f, ST_BOLD, (int)(u * 1.5f), ti.fg);
-        fill(c.x + c.width / 2 - u * 0.9f, c.y + u * 2.55f, u * 1.8f, std::max(2.0f, A.dpi * 2), ti.accent);
-        labelC(fit(ti.name, c.width - u * 0.4f, 0, (int)(u * 0.78f)), c.x + c.width / 2, c.y + u * 2.7f, u * 1.7f, 0, (int)(u * 0.78f), ti.dim);
-        if (hv && A.click) { A.click = false; A.theme = i; A.dirty = true; markSave(); }
+    {  // sideways strip: arrows at both ends, three themes at a time
+        int maxFirst = std::max(0, nth - vis);
+        if (A.themeSeen != A.theme) { A.themeSeen = A.theme; A.themeFirst = std::clamp(A.theme - vis / 2, 0, maxFirst); }  // keep the chosen one in view
+        A.themeFirst = std::clamp(A.themeFirst, 0, maxFirst);
+        char cnt[24];
+        snprintf(cnt, sizeof cnt, "%d / %d", A.theme + 1, nth);
+        labelR(cnt, x + iw, y - u * 1.7f, u * 1.5f, 0, (int)(u * 0.82f), t.dim);
+        float aw = u * 2.2f;
+        Rectangle la{x, y, aw, cardH}, ra{x + iw - aw, y, aw, cardH};
+        bool canL = A.themeFirst > 0, canR = A.themeFirst < maxFirst;
+        auto arrow = [&](Rectangle ar, int dir, bool can) {
+            if (can) return iconBtn(ar, dir);
+            tri(ar.x + ar.width / 2, ar.y + ar.height / 2, ar.height * 0.12f, dir, al(t.dim, 90));  // at the end: dimmed, inert
+            return false;
+        };
+        if (arrow(la, 3, canL)) A.themeFirst = std::max(0, A.themeFirst - 1);
+        if (arrow(ra, 1, canR)) A.themeFirst = std::min(maxFirst, A.themeFirst + 1);
+        float sx = x + aw + gap, sw = iw - (aw + gap) * 2, cw = (sw - gap * (vis - 1)) / vis;
+        for (int k = 0; k < vis; ++k) {
+            int i = A.themeFirst + k;
+            Rectangle c{sx + k * (cw + gap), y, cw, cardH};
+            const Theme& ti = THEMES[i];
+            bool on = i == A.theme, hv = inR(c);
+            if (hv) A.hand = true;
+            rr(c, u * 0.6f, ti.bg);
+            rrl(c, u * 0.6f, on ? std::max(2.0f, A.dpi * 2) : std::max(1.0f, A.dpi), on ? t.accent : al(t.dim, 130));
+            labelC("Aa", c.x + c.width / 2, c.y + u * 0.3f, u * 2.2f, ST_BOLD, (int)(u * 1.5f), ti.fg);
+            fill(c.x + c.width / 2 - u * 0.9f, c.y + u * 2.55f, u * 1.8f, std::max(2.0f, A.dpi * 2), ti.accent);
+            labelC(fit(ti.name, c.width - u * 0.4f, 0, (int)(u * 0.78f)), c.x + c.width / 2, c.y + u * 2.7f, u * 1.7f, 0, (int)(u * 0.78f), ti.dim);
+            if (hv && A.click) { A.click = false; A.theme = i; A.themeSeen = i; A.dirty = true; markSave(); }
+        }
     }
-    y += cardsH + u * 0.8f;
+    y += cardH + u * 0.8f;
     section("FONT", x, y);
     y += u * 1.7f;
     bool sans = A.readFam == 1;
@@ -1888,7 +2056,7 @@ void panelView() {
 void panelText() {
     const Theme& t = TH();
     float u = A.uiPx, pad = u * 1.1f, row = u * 2.7f;
-    float h = pad + row * 5 + u * 0.4f + u * 2.4f + pad;
+    float h = pad + row * 6 + u * 0.4f + u * 2.4f + pad;
     Rectangle r = beginPanel(P_TEXT, u * 24, h);
     float x = r.x + pad, iw = r.width - pad * 2, y = r.y + pad - A.pScroll;
     float rh = u * 2.1f;
@@ -1908,6 +2076,14 @@ void panelText() {
     if (k >= 0 && k != A.colIdx) defer([k] { A.colIdx = k; relayout(-1); saveState(); });
     y += row;
 
+    label("Use the book's formatting", x, y, row, 0, A.uiPx, t.fg);
+    if (toggle(Rectangle{x, y, iw, row}, A.bookCss)) defer([] {
+        A.bookCss = !A.bookCss;
+        if (A.book) openChapter(A.chap, A.lay.height > 0 ? A.scroll / A.lay.height : 0.0f);
+        saveState();
+    });
+    y += row;
+
     label("Justify text", x, y, row, 0, A.uiPx, t.fg);
     if (toggle(Rectangle{x, y, iw, row}, A.justify)) defer([] { A.justify = !A.justify; relayout(-1); saveState(); });
     y += row;
@@ -1921,7 +2097,7 @@ void panelText() {
     y += row + u * 0.4f;
 
     if (btnO(Rectangle{x, y, iw, u * 2.4f}, "Reset to defaults"))
-        defer([] { A.fontPt = 20; A.spacing = 1.5f; A.colIdx = 1; A.justify = true; A.smooth = true; A.pinBar = false; relayout(-1); saveState(); });
+        defer([] { A.fontPt = 20; A.spacing = 1.5f; A.colIdx = 1; A.justify = true; A.smooth = true; A.pinBar = false; A.bookCss = true; if (A.book) openChapter(A.chap, A.lay.height > 0 ? A.scroll / A.lay.height : 0.0f); else relayout(-1); saveState(); });
     endPanel(r, y + u * 2.4f);
 }
 
@@ -2000,7 +2176,7 @@ void panelLib() {
     const Theme& t = TH();
     float u = A.uiPx, pad = u * 1.1f, row = u * 2.3f, bh = u * 2.4f;
     std::vector<int> mi;
-    for (size_t i = 0; i < A.marks.size(); ++i) if (A.book && A.marks[i].path == A.bookPath) mi.push_back((int)i);
+    for (size_t i = 0; i < A.marks.size(); ++i) if (A.book && samePath(A.marks[i].path, A.bookPath)) mi.push_back((int)i);
     std::vector<int> rec;
     for (size_t i = 0; i < A.saved.size(); ++i) if (A.saved[i].last > 0) rec.push_back((int)i);
     std::sort(rec.begin(), rec.end(), [](int a, int b) { return A.saved[a].last > A.saved[b].last; });
@@ -2064,7 +2240,7 @@ void panelLib() {
     for (size_t i = 0; i < nRec; ++i) {
         const Recent& e = A.saved[rec[i]];
         Rectangle rr_{x, y, iw, row};
-        bool hv = inR(rr_), cur = A.book && e.path == A.bookPath;
+        bool hv = inR(rr_), cur = A.book && samePath(e.path, A.bookPath);
         if (hv) { A.hand = true; rr(rr_, u * 0.4f, al(t.fg, 18)); }
         char pc[16];
         snprintf(pc, sizeof pc, "%d%%", (int)(e.prog * 100));
@@ -2195,11 +2371,17 @@ std::string agoText(long long t) {
     return std::to_string(d / 30) + " months ago";
 }
 
-std::string seriesText(const Recent& e) {
+std::string seriesText(const Recent& e) {  // "Sub > Sub-sub  #3", relative to the series being browsed
     if (e.series.empty()) return "";
+    auto parts = seriesParts(e.series);
+    size_t skip = 0;
+    if (A.hDim == 3 && !A.hVal.empty() && A.hVal[0] != '#') skip = std::min(parts.size(), seriesParts(A.hVal).size());
+    std::string t;
+    for (size_t i = skip; i < parts.size(); ++i) { if (!t.empty()) t += " > "; t += parts[i]; }
     char b[24] = "";
-    if (e.seriesNo > 0) snprintf(b, sizeof b, "  #%g", e.seriesNo);
-    return e.series + b;
+    if (e.seriesNo > 0) snprintf(b, sizeof b, "#%g", e.seriesNo);
+    if (t.empty()) return b;
+    return b[0] ? t + "  " + b : t;
 }
 
 const Texture2D* coverTex(Recent& e) {
@@ -2281,7 +2463,7 @@ void openCard(const std::string& p) { defer([p] { openBook(p); }); }
 void drawCard(Recent& e, Rectangle r, float coverH) {
     const Theme& t = TH();
     float u = A.uiPx;
-    bool missing = !FileExists(e.path.c_str());
+    bool missing = !libFileExists(e);
     Rectangle cr{r.x, r.y, r.width, coverH};
     bool hv = inR(r);
     drawCover(e, cr, missing);
@@ -2342,9 +2524,11 @@ const char* DIMS[4] = {"Status", "Category", "Tags", "Series"};
 bool lessBook(const Recent& x, const Recent& y, bool bySeries) {
     if (bySeries) {  // series first, in reading order; unseries'd books last
         if (x.series.empty() != y.series.empty()) return y.series.empty();
-        if (lc(x.series) != lc(y.series)) return lc(x.series) < lc(y.series);
-        if (x.seriesNo != y.seriesNo) return x.seriesNo < y.seriesNo;
-        return lc(x.title) < lc(y.title);
+        int c = cmpSeries(x.series, y.series);
+        if (c) return c < 0;
+        float nx = x.seriesNo > 0 ? x.seriesNo : 1e9f, ny = y.seriesNo > 0 ? y.seriesNo : 1e9f;  // unnumbered books last
+        if (nx != ny) return nx < ny;
+        return natCmp(x.title, y.title) < 0;
     }
     switch (A.sortMode) {
         case 1: if (x.added != y.added) return x.added > y.added; break;
@@ -2430,7 +2614,7 @@ void drawHome() {
             const Recent& e = A.saved[i];
             if (e.last > 0 && statusOf(e) == 1 && (hero < 0 || e.last > A.saved[hero].last)) hero = (int)i;
         }
-        if (hero >= 0 && FileExists(A.saved[hero].path.c_str())) {
+        if (hero >= 0 && libFileExists(A.saved[hero])) {
             Recent& e = A.saved[hero];
             section("CONTINUE READING", x0, y);
             y += u * 1.9f;
@@ -2464,35 +2648,71 @@ void drawHome() {
     // chips for the chosen dimension
     {
         struct Chip { std::string key, text; };
-        std::vector<Chip> chips;
-        auto count = [&](const std::string& key) {
-            int n = 0;
-            for (auto& e : A.saved) {
-                if (A.hDim == 0) { int st = statusOf(e); if (key.empty() || (key == "#reading" && st == 1) || (key == "#unread" && st == 0) || (key == "#finished" && st == 2)) ++n; }
-                else if (A.hDim == 1) { if (key.empty() || (key == "#none" ? e.cat.empty() : lc(e.cat) == lc(key))) ++n; }
-                else if (A.hDim == 2) { if (key.empty() || (key == "#none" ? e.tags.empty() : hasTag(e, key))) ++n; }
-                else { if (key.empty() || (key == "#none" ? e.series.empty() : lc(e.series) == lc(key))) ++n; }
+        float th = u * 2.2f, row = th + u * 0.4f;
+        auto flowChips = [&](const std::vector<Chip>& chips, const std::string& activeKey) {
+            float tx = x0;
+            for (auto& c : chips) {
+                float w = textW(c.text, 0, A.uiPx) + u * 1.8f;
+                if (tx + w > x0 + cw && tx > x0) { tx = x0; y += row; }
+                if (btn(Rectangle{tx, y, w, th}, c.text, activeKey == c.key)) { A.hVal = c.key; A.hScroll = 0; A.dirty = true; }
+                tx += w + u * 0.35f;
             }
-            return n;
+            y += row;
         };
-        auto add = [&](const std::string& key, const std::string& text) { chips.push_back({key, text + "  " + std::to_string(count(key))}); };
-        add("", "All");
-        if (A.hDim == 0) { add("#reading", "Reading"); add("#unread", "Unread"); add("#finished", "Finished"); }
-        else {
-            for (auto& v : valuesOf(A.hDim)) add(v, v);
-            if (!valuesOf(A.hDim).empty()) add("#none", A.hDim == 1 ? "Uncategorized" : A.hDim == 2 ? "Untagged" : "No series");
+        if (A.hDim == 3) {
+            // All series > Top > Sub > ... then the series directly inside the chosen one
+            bool inPath = !A.hVal.empty() && A.hVal[0] != '#';
+            std::vector<std::string> pre = inPath ? seriesParts(A.hVal) : std::vector<std::string>();
+            auto under = [&](const std::string& path) { int n = 0; for (auto& e : A.saved) if (seriesUnder(e.series, path)) ++n; return n; };
+            std::vector<Chip> crumbs;
+            crumbs.push_back({"", "All  " + std::to_string(A.saved.size())});
+            for (size_t i = 0; i < pre.size(); ++i) { std::string k = seriesJoin(pre, i + 1); crumbs.push_back({k, (i ? "> " : "") + pre[i] + "  " + std::to_string(under(k))}); }
+            flowChips(crumbs, A.hVal.empty() ? "" : (inPath ? seriesJoin(pre, pre.size()) : A.hVal));
+            std::vector<std::pair<std::string, int>> kids;  // child name (first spelling seen), books inside it
+            int noSeries = 0;
+            for (auto& e : A.saved) {
+                auto parts = seriesParts(e.series);
+                if (parts.empty()) { ++noSeries; continue; }
+                if (!pre.empty() && !seriesUnder(e.series, A.hVal)) continue;
+                if (parts.size() <= pre.size()) continue;
+                const std::string& nm = parts[pre.size()];
+                auto it = std::find_if(kids.begin(), kids.end(), [&](const std::pair<std::string, int>& k) { return lc(k.first) == lc(nm); });
+                if (it == kids.end()) kids.push_back({nm, 1}); else ++it->second;
+            }
+            std::sort(kids.begin(), kids.end(), [](const std::pair<std::string, int>& a, const std::pair<std::string, int>& b) { return natCmp(a.first, b.first) < 0; });
+            std::vector<Chip> sub;
+            for (auto& k : kids) { std::string path = seriesJoin(pre, pre.size()); path += (path.empty() ? "" : ".") + k.first; sub.push_back({path, k.first + "  " + std::to_string(k.second)}); }
+            if (!inPath && noSeries && !kids.empty()) sub.push_back({"#none", "No series  " + std::to_string(noSeries)});
+            if (!sub.empty()) {
+                if (inPath) { label("Inside " + fit(pre.back(), cw - u * 8, 0, (int)(u * 0.85f)), x0, y, u * 1.6f, 0, (int)(u * 0.85f), t.dim); y += u * 1.6f; }
+                flowChips(sub, A.hVal);
+            }
+            if (A.saved.empty() || (kids.empty() && !inPath && A.hVal != "#none"))
+                label("No series yet. Right-click a book (or press its ... button), choose Organize, and type a series like Cosmere.Mistborn.Era 1", x0, y, u * 1.8f, 0, (int)(u * 0.88f), t.dim), y += u * 1.8f;
+            y += u * 1.0f;
+        } else {
+            std::vector<Chip> chips;
+            auto count = [&](const std::string& key) {
+                int n = 0;
+                for (auto& e : A.saved) {
+                    if (A.hDim == 0) { int st = statusOf(e); if (key.empty() || (key == "#reading" && st == 1) || (key == "#unread" && st == 0) || (key == "#finished" && st == 2)) ++n; }
+                    else if (A.hDim == 1) { if (key.empty() || (key == "#none" ? e.cat.empty() : lc(e.cat) == lc(key))) ++n; }
+                    else { if (key.empty() || (key == "#none" ? e.tags.empty() : hasTag(e, key))) ++n; }
+                }
+                return n;
+            };
+            auto add = [&](const std::string& key, const std::string& text) { chips.push_back({key, text + "  " + std::to_string(count(key))}); };
+            add("", "All");
+            if (A.hDim == 0) { add("#reading", "Reading"); add("#unread", "Unread"); add("#finished", "Finished"); }
+            else {
+                for (auto& v : valuesOf(A.hDim)) add(v, v);
+                if (!valuesOf(A.hDim).empty()) add("#none", A.hDim == 1 ? "Uncategorized" : "Untagged");
+            }
+            flowChips(chips, A.hVal);
+            if (A.hDim != 0 && chips.size() == 1)
+                label("Nothing here yet. Right-click a book (or press its ... button) and choose Organize.", x0, y, u * 1.8f, 0, (int)(u * 0.88f), t.dim), y += u * 1.8f;
+            y += u * 1.0f;
         }
-        float tx = x0, th = u * 2.2f, row = th + u * 0.4f;
-        for (auto& c : chips) {
-            float w = textW(c.text, 0, A.uiPx) + u * 1.8f;
-            if (tx + w > x0 + cw && tx > x0) { tx = x0; y += row; }
-            if (btn(Rectangle{tx, y, w, th}, c.text, A.hVal == c.key)) { A.hVal = c.key; A.hScroll = 0; A.dirty = true; }
-            tx += w + u * 0.35f;
-        }
-        y += row;
-        if (A.hDim != 0 && chips.size() == 1)
-            label("Nothing here yet. Right-click a book (or press its ... button) and choose Organize.", x0, y, u * 1.8f, 0, (int)(u * 0.88f), t.dim), y += u * 1.8f;
-        y += u * 1.0f;
     }
 
     // grid, grouped by category / series when browsing "All" in those views
@@ -2502,23 +2722,36 @@ void drawHome() {
     if (idx.empty()) {
         labelC(A.saved.empty() ? "Nothing here yet" : "No books match", A.W / 2.0f, y + u * 2, u * 2.4f, 0, A.uiPx, t.dim);
         y += u * 6;
-    } else if ((A.hDim == 1 || A.hDim == 3) && A.hVal.empty()) {
+    } else if ((A.hDim == 1 && A.hVal.empty()) || (A.hDim == 3 && A.hVal != "#none")) {
+        bool inPath = A.hDim == 3 && !A.hVal.empty();
+        size_t depth = inPath ? seriesParts(A.hVal).size() : 0;
+        // the group of a book: its category, or the series level just below the one being browsed ("" = this level itself)
+        auto keyOf = [&](const Recent& r) -> std::string {
+            if (A.hDim == 1) return r.cat;
+            auto parts = seriesParts(r.series);
+            return parts.size() > depth ? parts[depth] : std::string();
+        };
         std::vector<std::string> names;
         for (int i : idx) {
-            const std::string& g = A.hDim == 1 ? A.saved[i].cat : A.saved[i].series;
+            std::string g = keyOf(A.saved[i]);
             if (std::find_if(names.begin(), names.end(), [&](const std::string& n) { return lc(n) == lc(g); }) == names.end()) names.push_back(g);
         }
-        std::sort(names.begin(), names.end(), [](const std::string& a, const std::string& b) {
-            if (a.empty() != b.empty()) return b.empty();
-            return lc(a) < lc(b);
+        bool ownFirst = inPath;  // books of the chosen series itself come before its sub-series
+        std::sort(names.begin(), names.end(), [&](const std::string& a, const std::string& b) {
+            if (a.empty() != b.empty()) return ownFirst ? a.empty() : b.empty();
+            return natCmp(a, b) < 0;
         });
+        bool oneOwnGroup = inPath && names.size() == 1 && names[0].empty();  // a leaf series: no heading needed
         for (auto& g : names) {
             std::vector<int> sub;
-            for (int i : idx) if (lc(A.hDim == 1 ? A.saved[i].cat : A.saved[i].series) == lc(g)) sub.push_back(i);
-            std::string head = g.empty() ? (A.hDim == 1 ? "UNCATEGORIZED" : "NO SERIES") : g;
-            for (auto& ch : head) ch = (char)std::toupper((unsigned char)ch);
-            section(head + "   " + std::to_string(sub.size()), x0, y);
-            y += u * 2.0f;
+            for (int i : idx) if (lc(keyOf(A.saved[i])) == lc(g)) sub.push_back(i);
+            if (!oneOwnGroup) {
+                std::string head = g;
+                if (g.empty()) head = inPath ? seriesParts(A.hVal).back() : (A.hDim == 1 ? "UNCATEGORIZED" : "NO SERIES");
+                for (auto& ch : head) ch = (char)std::toupper((unsigned char)ch);
+                section(head + "   " + std::to_string(sub.size()), x0, y);
+                y += u * 2.0f;
+            }
             y = drawGrid(sub, x0, y, cw, cardW, cols, gap, coverH, cardH) + u * 0.8f;
         }
     } else {
@@ -2668,7 +2901,8 @@ void drawModal() {
         if (!e) { closeEdit(); return; }
         fill(0, 0, A.W, A.H, Color{0, 0, 0, 100});
         float w = std::min<float>(u * 40, A.W - u * 2), pad = u * 1.4f, iw = w - pad * 2, fh = u * 2.6f, lab = u * 1.8f;
-        std::vector<std::string> cats = valuesOf(1), tags = valuesOf(2), sers = valuesOf(3);
+        std::vector<std::string> cats = valuesOf(1), tags = valuesOf(2), sers;
+        for (auto& v : valuesOf(3)) if (A.edSeries.empty() || lc(v).compare(0, A.edSeries.size(), lc(A.edSeries)) == 0) sers.push_back(v);  // follows what is typed
         std::vector<Rectangle> rc, rt, rs;
         int nc, nt, ns;
         chipFlow(cats, iw, 2, rc, nc);
@@ -2714,7 +2948,7 @@ void drawModal() {
         }
         y += blockH(tags.empty() ? 0 : nt) + u * 0.7f;
 
-        section("SERIES  AND  NUMBER IN SERIES", x, y); y += lab;
+        section("SERIES  (use a dot for sub-series: Cosmere.Mistborn.Era 1)  AND  NUMBER", x, y); y += lab;
         float nw = u * 7;
         field(Rectangle{x, y, iw - nw - u * 0.6f, fh}, A.edSeries, 4, "e.g. The Expanse");
         field(Rectangle{x + iw - nw, y, nw, fh}, A.edNo, 5, "#");
@@ -2755,11 +2989,13 @@ void panelSettings() {
     auto bookHint = wrapText("Every .epub in this folder is added automatically: at start, when you go Home, and when this window regains focus. Copy to Books uses it too. Pick a folder used only for books.", iw, 0, sp, 5);
     auto themeHint = wrapText("Themes are plain text files, one per theme. Add or edit a .theme file in this folder, then press Reload.", iw, 0, sp, 3);
     auto resetHint = wrapText("Removes every book, category, tag, series, reading position and bookmark from epubr. Your .epub files are not deleted.", iw, 0, sp, 4);
+    auto diagHint = wrapText("Problems opening books or finding files are recorded with a time stamp. Your home folder is shown as ~ and no book text is logged, so the log is safe to share.", iw, 0, sp, 4);
     size_t nerr = std::min<size_t>(themeErrors.size(), 3);
     std::string tdir = themesDir();
     float h = pad + u * 1.7f + fh + u * 0.6f + bh + u * 0.6f + bookHint.size() * lh + u * 0.4f + bh + u * 1.0f
             + u * 1.7f + themeHint.size() * lh + lh + u * 0.5f + bh + u * 0.5f + nerr * lh + u * 1.0f
-            + u * 1.7f + bh + u * 0.5f + resetHint.size() * lh + pad;
+            + u * 1.7f + bh + u * 0.5f + resetHint.size() * lh + u * 1.0f
+            + u * 1.7f + diagHint.size() * lh + lh + u * 0.5f + bh + pad;
     Rectangle r = beginPanel(P_SET, pw, h);
     float x = r.x + pad, y = r.y + pad - A.pScroll;
 
@@ -2817,6 +3053,24 @@ void panelSettings() {
     }
     y += bh + u * 0.5f;
     for (auto& l : resetHint) { label(l, x, y, lh, 0, sp, t.dim); y += lh; }
+    y += u * 1.0f;
+
+    section("DIAGNOSTICS", x, y);
+    y += u * 1.7f;
+    for (auto& l : diagHint) { label(l, x, y, lh, 0, sp, t.dim); y += lh; }
+    label(fitTail(elog::path().empty() ? "(no settings folder)" : elog::scrub(elog::path()), iw, 0, sp), x, y, lh, 0, sp, t.fg);
+    y += lh + u * 0.5f;
+    {
+        float g = u * 0.5f, w2 = (iw - g) / 2;
+        if (btnO(Rectangle{x, y, w2, bh}, "Open log")) defer([] {
+            std::string lp = elog::path(), err;
+            if (lp.empty()) { toast("No settings folder available"); return; }
+            if (!pu::exists(lp)) elog::info("Log opened (it was empty)");
+            if (!openUrl(lp, err)) toast(err.empty() ? "Could not open the log" : err);
+        });
+        if (btnO(Rectangle{x + w2 + g, y, w2, bh}, "Clear log")) defer([] { elog::clear(); toast("Log cleared"); });
+    }
+    y += bh;
     endPanel(r, y);
 }
 
@@ -3144,7 +3398,22 @@ void onMouse(double now) {
 
 }  // namespace
 
+// raylib warnings and errors (failed image loads, file errors...) go to the epubr log too
+void raylibLog(int level, const char* text, va_list args) {
+    if (level < LOG_WARNING) return;
+    char buf[1024];
+    vsnprintf(buf, sizeof buf, text, args);
+    elog::write(level >= LOG_ERROR ? "ERROR" : "WARN ", std::string("raylib: ") + buf);
+}
+
 int main(int argc, char** argv) {
+    elog::init(configDir());
+    std::set_terminate([] {
+        std::string what = "unknown";
+        try { if (auto p = std::current_exception()) std::rethrow_exception(p); } catch (const std::exception& e) { what = e.what(); } catch (...) {}
+        elog::error("Unhandled exception, epubr is closing: " + what);
+        std::abort();
+    });
     std::string file, shotPanel, shotFind;
     int shotChap = -1, shotTheme = -1, shotDim = -1;
     std::string shotVal;
@@ -3175,6 +3444,7 @@ int main(int argc, char** argv) {
     }
 
     SetTraceLogLevel(LOG_WARNING);
+    SetTraceLogCallback(raylibLog);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
     InitWindow(shotW > 0 ? shotW : 900, shotH > 0 ? shotH : 1000, "epubr");
     SetExitKey(KEY_NULL);
@@ -3197,6 +3467,14 @@ int main(int argc, char** argv) {
     }
     loadThemes();
     loadState();
+    elog::info("epubr started | " +
+#ifdef _WIN32
+               std::string("Windows, ANSI code page ") + std::to_string(pu::acpCodePage()) +
+#else
+               std::string("Linux/Unix") +
+#endif
+               " | library: " + std::to_string(A.saved.size()) + " book(s) | Books folder: " + booksDirectory() +
+               (A.scanSub ? " (with subfolders)" : " (no subfolders)"));
     autoScan();
     if (!A.shotPath.empty()) while (!A.importQ.empty()) pumpImport();
     if (shotTheme >= 0) A.theme = shotTheme;
@@ -3239,10 +3517,10 @@ int main(int argc, char** argv) {
         last = now;
         if (IsFileDropped()) {
             FilePathList f = LoadDroppedFiles();
-            if (f.count == 1 && !DirectoryExists(f.paths[0])) openBook(f.paths[0]);
+            if (f.count == 1 && !pu::isDir(f.paths[0])) openBook(f.paths[0]);
             else for (unsigned i = 0; i < f.count; ++i) {
-                if (DirectoryExists(f.paths[i])) addFolder(f.paths[i]);
-                else if (IsFileExtension(f.paths[i], ".epub")) A.importQ.push_back(f.paths[i]);
+                if (pu::isDir(f.paths[i])) addFolder(f.paths[i]);
+                else if (pu::hasEpubExt(f.paths[i])) A.importQ.push_back(f.paths[i]);
             }
             UnloadDroppedFiles(f);
         }

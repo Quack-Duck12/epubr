@@ -2,21 +2,8 @@
 #include <cstring>
 #include <unordered_map>
 #include "xml.h"
-#ifdef _WIN32
-#include <windows.h>
-#endif
+#include "pathutil.h"
 
-static FILE* fopenUtf8(const char* path) {
-#ifdef _WIN32
-    int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
-    if (n <= 0) return nullptr;
-    std::wstring w(n, 0);
-    MultiByteToWideChar(CP_UTF8, 0, path, -1, &w[0], n);
-    return _wfopen(w.c_str(), L"rb");
-#else
-    return fopen(path, "rb");
-#endif
-}
 
 static std::string dirOf(const std::string& p) {
     size_t s = p.rfind('/');
@@ -91,7 +78,7 @@ int Epub::spineIndex(const std::string& path) const {
 }
 
 bool Epub::load(const char* path, std::string& err, bool metaOnly) {
-    fp_ = fopenUtf8(path);
+    fp_ = pu::fopenRead(path, &detail);
     if (!fp_) { err = "Cannot open file"; return false; }
     memset(&zip_, 0, sizeof zip_);
     if (!mz_zip_reader_init_cfile(&zip_, fp_, 0, 0)) { err = "Not a valid EPUB (zip) file"; return false; }

@@ -4,96 +4,170 @@
 #include "xml.h"
 
 namespace {
-struct Tk { uint32_t off; uint16_t len; uint8_t st; float w; bool sp, brk; int link = -1; };
+
+// One drawable piece of a word. A small-caps word becomes several pieces that must not be split across lines
+// (only the first piece of a word has cb, "can break before").
+struct Tk {
+    uint32_t off;
+    uint16_t len;
+    uint8_t st;
+    uint16_t px;
+    float w;
+    bool sp, brk, cb;
+    int link;
+};
+
+float measureTok(Fonts& F, const char* s, size_t n, int st, int px) {
+    if (st & ST_UC) {
+        std::string u = mapCase(s, n, 1);
+        return F.measure(u.data(), u.size(), st, px);
+    }
+    return F.measure(s, n, st, px);
 }
+float advTok(Fonts& F, int st, int px, uint32_t cp) { return F.adv(st, px, (st & ST_UC) ? upperCp(cp) : cp); }
+
+}  // namespace
 
 void layoutChapter(Fonts& F, const Chapter& ch, const LayoutIn& in, const ImgDims& dims, Layout& L) {
     L.clear();
     float y = in.padTop, gapAfter = 0;
     std::vector<Tk> toks;
+    std::vector<float> gw;
+    auto rpx = [&](float scale) { return std::clamp((int)std::lround(in.px * scale), 6, std::max(8, in.px * 6)); };
 
     for (const Block& b : ch.blocks) {
+        float indent = std::max(0.0f, b.leftEm * in.px + b.leftFrac * in.width);
+        float rightIn = std::max(0.0f, b.rightEm * in.px + b.rightFrac * in.width);
+        float avail = std::max(in.width - indent - rightIn, in.px * 4.0f);
+        float before = b.before * in.px + (b.pageBreak ? in.px * 2.0f : 0.0f);
+
         // ---- images and rules
         if (b.kind == Block::Image) {
             int iw, ih;
             if (!dims || !dims(b.img, iw, ih) || iw <= 0 || ih <= 0) { L.blockY.push_back(y); continue; }
-            float s = std::min({in.width / iw, in.maxImgH / ih, in.imgCap});
+            float s = std::min({avail / iw, in.maxImgH / ih, in.imgCap});
+            if (b.imgFrac > 0 || b.imgEm > 0) {  // the book asked for a width
+                float want = b.imgFrac > 0 ? avail * b.imgFrac : in.px * b.imgEm;
+                s = std::min({want / iw, avail / iw, in.maxImgH / ih});
+            }
             float w = iw * s, h = ih * s;
-            y += std::max(gapAfter, in.px * 0.5f);
+            y += std::max({gapAfter, before, in.px * 0.5f});
             L.blockY.push_back(y);
-            Line ln{y, h, y + h, 0, 0, 1, (int)L.images.size(), (in.width - w) / 2, w};
+            Line ln{y, h, y + h, 0, 0, 1, (int)L.images.size(), indent + (avail - w) / 2, w};
             L.images.push_back(b.img);
             L.lines.push_back(ln);
             y += h;
-            gapAfter = in.px * 0.7f;
+            gapAfter = std::max(b.after * in.px, in.px * 0.7f);
             continue;
         }
         if (b.kind == Block::Rule) {
-            y += std::max(gapAfter, in.px * 0.5f);
+            y += std::max(gapAfter, before);
             L.blockY.push_back(y);
             L.lines.push_back(Line{y, (float)in.px, y + in.px * 0.5f, 0, 0, 2, -1, in.width * 0.3f, in.width * 0.4f});
             y += in.px;
-            gapAfter = in.px * 0.5f;
+            gapAfter = b.after * in.px;
             continue;
         }
 
         // ---- text blocks
-        static const float HS[7] = {1, 1.7f, 1.45f, 1.25f, 1.12f, 1.0f, 1.0f};
-        bool head = b.kind == Block::Heading;
-        int px = head ? (int)std::lround(in.px * HS[std::min<int>(b.level, 6)]) : in.px;
-        float gapBefore = head ? px * 0.9f : 0;
-        float indent = b.indent * in.px * 1.6f;
-        float avail = std::max(in.width - indent, in.px * 4.0f);
-        float lineH = px * in.spacing;
-
+        int bpx = rpx(b.scale);
+        float firstPx = std::max(b.firstEm * in.px + b.firstFrac * in.width, -indent);
         toks.clear();
+
+        auto addPiece = [&](const char* s, const char* p, int st, int px, bool sp, int link, bool cb) {
+            float w = measureTok(F, s, p - s, st, px);
+            if (w <= avail) {
+                toks.push_back({(uint32_t)L.pool.size(), (uint16_t)(p - s), (uint8_t)st, (uint16_t)px, w, sp, false, cb, link});
+                L.pool.append(s, p - s);
+                return;
+            }
+            const char* q = s;  // overlong: split by glyph
+            bool first = true;
+            while (q < p) {
+                const char* c0 = q;
+                float cw = 0;
+                while (q < p) {
+                    const char* nx = q;
+                    uint32_t cp = u8next(nx, p);
+                    float a = advTok(F, st, px, cp);
+                    if (cw + a > avail && q > c0) break;
+                    cw += a; q = nx;
+                }
+                toks.push_back({(uint32_t)L.pool.size(), (uint16_t)(q - c0), (uint8_t)st, (uint16_t)px, cw, first ? sp : false, false, first ? cb : true, link});
+                L.pool.append(c0, q - c0);
+                first = false;
+            }
+        };
+
         bool sp = false;
         for (const Run& r : b.runs) {
-            int st = r.st | (head ? ST_BOLD : 0);
+            int px = rpx(r.scale);
+            int st = r.st & ~ST_SC;
+            bool sc = (r.st & ST_SC) != 0;
             const char* p = r.text.data();
             const char* e = p + r.text.size();
             while (p < e) {
                 char c = *p;
                 if (c == ' ' || c == '\t') { sp = true; ++p; continue; }
-                if (c == '\n') { toks.push_back({0, 0, 0, 0, false, true}); sp = false; ++p; continue; }
+                if (c == '\n') { toks.push_back({0, 0, 0, (uint16_t)px, 0, false, true, true, -1}); sp = false; ++p; continue; }
                 const char* s = p;
                 while (p < e && *p != ' ' && *p != '\t' && *p != '\n') ++p;
-                float w = F.measure(s, p - s, st, px);
-                if (w <= avail) {
-                    toks.push_back({(uint32_t)L.pool.size(), (uint16_t)(p - s), (uint8_t)st, w, sp, false, r.link});
-                    L.pool.append(s, p - s);
-                } else {  // overlong word: split by glyph
+                if (!sc) addPiece(s, p, st, px, sp, r.link, true);
+                else {  // small caps: lowercase letters become capitals at a smaller size
+                    int spx = std::max(6, (int)std::lround(px * 0.8));
                     const char* q = s;
-                    bool first = true;
+                    bool firstPiece = true;
                     while (q < p) {
-                        const char* c0 = q;
-                        float cw = 0;
+                        const char* a = q;
+                        const char* nx = q;
+                        bool low = isLowerCp(u8next(nx, p));
+                        q = nx;
                         while (q < p) {
-                            const char* nx = q;
-                            uint32_t cp = u8next(nx, p);
-                            float a = F.adv(st, px, cp);
-                            if (cw + a > avail && q > c0) break;
-                            cw += a; q = nx;
+                            nx = q;
+                            if (isLowerCp(u8next(nx, p)) != low) break;
+                            q = nx;
                         }
-                        toks.push_back({(uint32_t)L.pool.size(), (uint16_t)(q - c0), (uint8_t)st, cw, first ? sp : false, false, r.link});
-                        L.pool.append(c0, q - c0);
-                        first = false;
+                        addPiece(a, q, low ? (st | ST_UC) : st, low ? spx : px, firstPiece ? sp : false, r.link, firstPiece);
+                        firstPiece = false;
                     }
                 }
                 sp = false;
             }
         }
 
-        y += std::max(gapAfter, gapBefore);
+        y += std::max(gapAfter, before);
         L.blockY.push_back(y);
         if (toks.empty()) { gapAfter = 0; continue; }
 
-        float spW = F.adv(0, px, ' ');
-        float asc = F.ascent(head ? ST_BOLD : 0, px), desc = F.descent(head ? ST_BOLD : 0, px);
+        // the line height follows the largest text in the block; spaces follow the main text size
+        int maxPx = 0, domPx = 0;
+        for (const Tk& t : toks) {
+            if (t.brk) continue;
+            maxPx = std::max<int>(maxPx, t.px);
+            if (!domPx && !(t.st & (ST_SUP | ST_SUB))) domPx = t.px;
+        }
+        if (!maxPx) maxPx = bpx;
+        if (!domPx) domPx = maxPx;
+        float lineH = maxPx * in.spacing;
+        float spW = F.adv(0, domPx, ' ');
+        float asc = F.ascent(0, maxPx), desc = F.descent(0, maxPx);
         float baseOff = (lineH - (asc + desc)) / 2 + asc;
-        bool justify = in.justify && b.kind == Block::Para && !b.center;
 
+        int mode = 0;  // 0 left, 2 center, 3 right
+        bool justify = false;
+        if (b.align == 2) mode = 2;
+        else if (b.align == 3) mode = 3;
+        else if (b.align == 4) justify = in.justify && b.kind != Block::Pre;
+        else if (b.align == 0) justify = in.justify && b.kind == Block::Para;
+
+        // width of each unbreakable group (a word, or the pieces of a small-caps word)
+        gw.assign(toks.size(), 0.0f);
+        for (size_t j = toks.size(); j-- > 0;) gw[j] = toks[j].w + ((j + 1 < toks.size() && !toks[j + 1].cb && !toks[j + 1].brk) ? gw[j + 1] : 0.0f);
+
+        int lineNo = 0;
         auto emit = [&](size_t a, size_t z, bool allowJustify) {
+            bool firstLine = lineNo == 0;
+            float la = firstLine ? avail - firstPx : avail;
             float lw = 0;
             int gaps = 0;
             for (size_t k = a; k < z; ++k) {
@@ -101,19 +175,22 @@ void layoutChapter(Fonts& F, const Chapter& ch, const LayoutIn& in, const ImgDim
                 lw += toks[k].w;
             }
             float x = 0, extra = 0;
-            if (b.center) x = std::max(0.0f, (avail - lw) / 2);
+            if (mode == 2) x = std::max(0.0f, (la - lw) / 2);
+            else if (mode == 3) x = std::max(0.0f, la - lw);
             else if (allowJustify && justify && gaps > 0) {
-                float e = (avail - lw) / gaps;
-                if (e > 0 && e <= spW * 1.2f) extra = e;
+                float e = (la - lw) / gaps;
+                if (e > 0 && e <= spW * 1.8f) extra = e;
             }
+            float x0 = indent + (firstLine ? firstPx : 0.0f);
             uint32_t w0 = (uint32_t)L.words.size();
             for (size_t k = a; k < z; ++k) {
                 if (k > a && toks[k].sp) x += spW + extra;
-                L.words.push_back({indent + x, toks[k].off, toks[k].len, toks[k].st, (uint16_t)px, toks[k].link});
+                L.words.push_back({x0 + x, toks[k].off, toks[k].len, toks[k].st, toks[k].px, toks[k].link});
                 x += toks[k].w;
             }
             L.lines.push_back(Line{y, lineH, y + baseOff, w0, (uint16_t)(z - a), 0, -1, 0, 0});
             y += lineH;
+            ++lineNo;
         };
 
         size_t ls = 0;
@@ -121,12 +198,14 @@ void layoutChapter(Fonts& F, const Chapter& ch, const LayoutIn& in, const ImgDim
         for (size_t j = 0; j < toks.size(); ++j) {
             const Tk& t = toks[j];
             if (t.brk) { emit(ls, j, false); ls = j + 1; w = 0; continue; }
-            float need = (j > ls && t.sp ? spW : 0) + t.w;
-            if (j > ls && w + need > avail) { emit(ls, j, true); ls = j; w = t.w; }
+            if (!t.cb) continue;  // belongs to the group started before it; its width is already counted
+            float la = lineNo == 0 ? avail - firstPx : avail;
+            float need = (j > ls && t.sp ? spW : 0) + gw[j];
+            if (j > ls && w + need > la) { emit(ls, j, true); ls = j; w = gw[j]; }
             else w += need;
         }
         if (ls < toks.size()) emit(ls, toks.size(), false);
-        gapAfter = b.tight ? px * 0.2f : px * 0.7f;
+        gapAfter = b.after * in.px;
     }
     L.height = y + in.padBottom;
 }

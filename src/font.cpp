@@ -1,5 +1,6 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "font.h"
+#include "pathutil.h"
 #include "xml.h"
 #include "rlgl.h"
 #include <array>
@@ -10,7 +11,7 @@
 namespace {
 
 bool slurp(const std::string& path, std::vector<unsigned char>& out) {
-    FILE* f = fopen(path.c_str(), "rb");
+    FILE* f = pu::fopenRead(path);
     if (!f) return false;
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
@@ -55,12 +56,12 @@ bool Fonts::init(std::string& err) {
     SetTextureFilter(tex, TEXTURE_FILTER_POINT);
     for (int i = 0; i < 256; ++i) lut[i] = (unsigned char)(std::pow(i / 255.0, 0.8) * 255.0 + 0.5);
 
-    std::string base = GetApplicationDirectory();
+    std::string base = pu::exeDir(); if (!base.empty()) base += "/";
     std::string win = "C:/Windows/Fonts/";
     if (const char* w = getenv("WINDIR")) { win = w; for (auto& c : win) if (c == '\\') c = '/'; win += "/Fonts/"; }
 
     std::vector<Set> serif, sans;
-    if (const char* e = getenv("EPUBR_FONT")) serif.push_back({e, "", "", ""});
+    { std::string ef = pu::getenvUtf8("EPUBR_FONT"); if (!ef.empty()) serif.push_back({ef, "", "", ""}); }
     add(serif, base + "fonts/", "serif-regular.ttf", "serif-bold.ttf", "serif-italic.ttf", "serif-bolditalic.ttf");
     add(serif, win, "georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf");
     add(serif, win, "times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf");

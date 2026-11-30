@@ -88,8 +88,8 @@ endif
 # ========================
 # Include + lib paths
 # ========================
-INCLUDES := -I"$(CURDIR)/include"
-COMMON_LDFLAGS := -L"$(CURDIR)/lib/$(PLATFORM)" -L"$(CURDIR)/lib" -lraylib $(CUSTOM_LIBS)
+INCLUDES := -I"$(CURDIR)/include" -I"$(CURDIR)/third_party/lexbor"
+COMMON_LDFLAGS := -L"$(CURDIR)/lib/$(PLATFORM)" -L"$(CURDIR)/lib" -llexbor -lraylib $(CUSTOM_LIBS)
 LDFLAGS := $(COMMON_LDFLAGS) $(PLATFORM_LIBS)
 
 # ========================
@@ -126,7 +126,17 @@ else
     LINKER := $(CXX)
 endif
 
-.PHONY: all build debug release run clean clean-output help info debug-run purge
+define newline
+
+
+endef
+ifeq ($(PLATFORM),Windows)
+    RMLEX_CMD = if exist "lib\$(PLATFORM)\liblexbor.a" del /q "lib\$(PLATFORM)\liblexbor.a"
+else
+    RMLEX_CMD = rm -f "lib/$(PLATFORM)/liblexbor.a"
+endif
+
+.PHONY: all build debug release run clean clean-output help info debug-run purge lexbor
 
 # ========================
 # Targets
@@ -171,7 +181,49 @@ build-info:
 	@echo Object Dir: $(OBJ_DIR)
 	@echo ============================
 
-$(TARGET): $(OBJECTS)
+# ========================
+# lexbor (HTML + CSS parser, Apache-2.0, see third_party/lexbor/LICENSE and NOTICE)
+# Built once into lib/<platform>/liblexbor.a, then reused. "make lexbor" rebuilds it.
+# ========================
+LEX_DIR := third_party/lexbor
+include $(LEX_DIR)/sources.mk
+ifeq ($(PLATFORM),Windows)
+    LEX_SRC := $(LEX_SRC_COMMON) $(LEX_SRC_WINDOWS_NT)
+    LEX_PORT := windows_nt
+else
+    LEX_SRC := $(LEX_SRC_COMMON) $(LEX_SRC_POSIX)
+    LEX_PORT := posix
+endif
+LEX_OBJ_DIR := $(OBJ_BASE_DIR)/$(PLATFORM)/lexbor
+LEX_LIB := lib/$(PLATFORM)/liblexbor.a
+LEX_CFLAGS := -std=gnu11 -O2 -DNDEBUG -DLEXBOR_STATIC -w -I"$(CURDIR)/$(LEX_DIR)" -I"$(CURDIR)/$(LEX_DIR)/lexbor/ports/$(LEX_PORT)"
+LEX_OBJS := $(foreach s,$(LEX_SRC),$(LEX_OBJ_DIR)/$(subst /,_,$(basename $(s))).o)
+
+define LEX_RULE
+$(LEX_OBJ_DIR)/$(subst /,_,$(basename $(1))).o: $(LEX_DIR)/$(1) | $(LEX_OBJ_DIR)
+	$$(CC) $$(LEX_CFLAGS) -c "$$<" -o "$$@"
+endef
+$(foreach s,$(LEX_SRC),$(eval $(call LEX_RULE,$(s))))
+
+ifeq ($(PLATFORM),Windows)
+LEX_MKDIR = if not exist "$(LEX_OBJ_DIR)" mkdir "$(LEX_OBJ_DIR)"
+else
+LEX_MKDIR = mkdir -p "$(LEX_OBJ_DIR)"
+endif
+$(LEX_OBJ_DIR):
+	@$(LEX_MKDIR)
+
+# one short ar call per object keeps every command line short (Windows has a tight limit)
+$(LEX_LIB): $(LEX_OBJS)
+	@echo Archiving $(LEX_LIB) ...
+	@$(RMLEX_CMD)
+	$(foreach o,$(LEX_OBJS),@$(AR) rcs "$@" "$(o)"$(newline))
+
+lexbor:
+	@$(RMLEX_CMD)
+	@$(MAKE) $(LEX_LIB)
+
+$(TARGET): $(OBJECTS) $(LEX_LIB)
 	@$(BLANK_CMD)
 	@echo Linking...
 	$(LINKER) $(OBJECTS) $(LDFLAGS) -o "$(TARGET)"
