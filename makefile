@@ -74,14 +74,12 @@ ifeq ($(PLATFORM),Windows)
     MKDIR_CMD  = if not exist "$(OBJ_DIR)" mkdir "$(OBJ_DIR)"
     RMEXE_CMD  = if exist "$(TARGET)" del /q "$(TARGET)"
     RUN_CMD    = "$(CURDIR)/$(TARGET)"
-    BLANK_CMD  = echo.
     PLATFORM_LIBS := -lopengl32 -lgdi32 -lwinmm -lcomdlg32 -lshell32 -lole32 -static -mwindows
 else
     TARGET := $(TARGET_BASE)
     MKDIR_CMD  = mkdir -p "$(OBJ_DIR)"
     RMEXE_CMD  = rm -f "$(TARGET)"
     RUN_CMD    = "$(CURDIR)/$(TARGET)"
-    BLANK_CMD  = echo
     PLATFORM_LIBS := -lGL -lm -lpthread -ldl -lrt -lX11
 endif
 
@@ -152,17 +150,17 @@ release:
 	@$(MAKE) MODE=release build
 
 run: build
-	@$(BLANK_CMD)
+	@$(info )
 	@echo Running $(TARGET)...
 	@$(RUN_CMD)
 
 debug-run: debug
-	@$(BLANK_CMD)
+	@$(info )
 	@echo Running debug $(TARGET)...
 	@$(RUN_CMD)
 
 info:
-	@$(BLANK_CMD)
+	@$(info )
 	@echo ============================
 	@echo Platform: $(PLATFORM)
 	@echo C Standard: $(C_STD)
@@ -171,7 +169,7 @@ info:
 	@echo ============================
 
 build-info:
-	@$(BLANK_CMD)
+	@$(info )
 	@echo ============================
 	@echo Build Mode: $(MODE)
 	@echo Platform: $(PLATFORM)
@@ -224,7 +222,7 @@ lexbor:
 	@$(MAKE) $(LEX_LIB)
 
 $(TARGET): $(OBJECTS) $(LEX_LIB)
-	@$(BLANK_CMD)
+	@$(info )
 	@echo Linking...
 	$(LINKER) $(OBJECTS) $(LDFLAGS) -o "$(TARGET)"
 
@@ -286,7 +284,7 @@ endif
 	@echo All build outputs removed.
 
 help:
-	@$(BLANK_CMD)
+	@$(info )
 	@echo Available targets:
 	@echo   make / make release  - Build in release mode (-O2 -DNDEBUG)
 	@echo   make debug           - Build in debug mode (-Og -g -D_DEBUG)
@@ -296,13 +294,13 @@ help:
 	@echo   make clean-output    - Remove only OS executable
 	@echo   make purge           - Remove all objects and all executables
 	@echo   make info            - Show build configuration
-	@$(BLANK_CMD)
+	@$(info )
 	@echo Configurable flags (set to true/false):
 	@echo   WALL=$(WALL)         - Enable -Wall warnings
 	@echo   WERROR=$(WERROR)     - Treat warnings as errors
 	@echo   WEXTRA=$(WEXTRA)     - Enable -Wextra warnings
 	@echo   WPEDANTIC=$(WPEDANTIC) - Enable -Wpedantic
 	@echo   WSHADOW=$(WSHADOW)   - Enable -Wshadow
-	@$(BLANK_CMD)
+	@$(info )
 	@echo Example: make WERROR=false WEXTRA=true
-	@$(BLANK_CMD)
+	@$(info )
