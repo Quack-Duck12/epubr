@@ -1,4 +1,14 @@
 # ========================
+# Shell selection (Windows)
+# ========================
+# The Windows commands below (if not exist, del, mkdir ...) are written for cmd.exe. If an sh.exe is on PATH
+# (Git, MSYS ...) make would pick it instead and plain commands fail with "CreateProcess(echo ...) failed".
+ifeq ($(OS),Windows_NT)
+    SHELL := cmd.exe
+    .SHELLFLAGS := /c
+endif
+
+# ========================
 # Project configuration
 # ========================
 TARGET_BASE := epubr
@@ -151,33 +161,33 @@ release:
 
 run: build
 	@$(info )
-	@echo Running $(TARGET)...
+	@$(info Running $(TARGET)...)
 	@$(RUN_CMD)
 
 debug-run: debug
 	@$(info )
-	@echo Running debug $(TARGET)...
+	@$(info Running debug $(TARGET)...)
 	@$(RUN_CMD)
 
 info:
 	@$(info )
-	@echo ============================
-	@echo Platform: $(PLATFORM)
-	@echo C Standard: $(C_STD)
-	@echo C++ Standard: $(CXX_STD)
-	@echo Warning Flags: $(WARNING_FLAGS)
-	@echo ============================
+	@$(info ============================)
+	@$(info Platform: $(PLATFORM))
+	@$(info C Standard: $(C_STD))
+	@$(info C++ Standard: $(CXX_STD))
+	@$(info Warning Flags: $(WARNING_FLAGS))
+	@$(info ============================)
 
 build-info:
 	@$(info )
-	@echo ============================
-	@echo Build Mode: $(MODE)
-	@echo Platform: $(PLATFORM)
-	@echo C Standard: $(C_STD)
-	@echo C++ Standard: $(CXX_STD)
-	@echo Warning Flags: $(WARNING_FLAGS)
-	@echo Object Dir: $(OBJ_DIR)
-	@echo ============================
+	@$(info ============================)
+	@$(info Build Mode: $(MODE))
+	@$(info Platform: $(PLATFORM))
+	@$(info C Standard: $(C_STD))
+	@$(info C++ Standard: $(CXX_STD))
+	@$(info Warning Flags: $(WARNING_FLAGS))
+	@$(info Object Dir: $(OBJ_DIR))
+	@$(info ============================)
 
 # ========================
 # lexbor (HTML + CSS parser, Apache-2.0, see third_party/lexbor/LICENSE and NOTICE)
@@ -213,7 +223,7 @@ $(LEX_OBJ_DIR):
 
 # one short ar call per object keeps every command line short (Windows has a tight limit)
 $(LEX_LIB): $(LEX_OBJS)
-	@echo Archiving $(LEX_LIB) ...
+	@$(info Archiving $(LEX_LIB) ...)
 	@$(RMLEX_CMD)
 	$(foreach o,$(LEX_OBJS),@$(AR) rcs "$@" "$(o)"$(newline))
 
@@ -223,23 +233,23 @@ lexbor:
 
 $(TARGET): $(OBJECTS) $(LEX_LIB)
 	@$(info )
-	@echo Linking...
+	@$(info Linking...)
 	$(LINKER) $(OBJECTS) $(LDFLAGS) -o "$(TARGET)"
 
 # ========================
 # Compile rules
 # ========================
 $(OBJ_DIR)/%.o: $(SRC_DIR)/%.c | $(OBJ_DIR)
-	@echo Compiling C $< ...
+	@$(info Compiling C $< ...)
 	$(CC) $(CFLAGS) $(INCLUDES) -c "$<" -o "$@"
 
 $(OBJ_DIR)/%.o: $(SRC_DIR)/%.cpp | $(OBJ_DIR)
-	@echo Compiling C++ $< ...
+	@$(info Compiling C++ $< ...)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c "$<" -o "$@"
 
 ifeq ($(PLATFORM),Windows)
 $(RESOURCE_OBJECT): assets/epubr_icon.rc assets/epubr.ico | $(OBJ_DIR)
-	@echo Embedding application icon...
+	@$(info Embedding application icon...)
 	$(WINDRES) -i assets/epubr_icon.rc -o "$@"
 endif
 
@@ -250,7 +260,7 @@ $(OBJ_DIR):
 # Cleanup
 # ========================
 clean:
-	@echo "Cleaning build artifacts for $(PLATFORM)..."
+	@$(info Cleaning build artifacts for $(PLATFORM)...)
 ifeq ($(PLATFORM),Windows)
 	@if exist "$(OBJ_BASE_DIR)\$(PLATFORM)" rmdir /s /q "$(OBJ_BASE_DIR)\$(PLATFORM)" 2>nul
 	@ if exist "$(OBJ_BASE_DIR)" ( \
@@ -263,15 +273,15 @@ else
 	@ rmdir "$(OBJ_BASE_DIR)" 2>/dev/null || true
 	@ rm -f "$(TARGET)" 2>/dev/null
 endif
-	@echo "Done."
+	@$(info Done.)
 
 clean-output:
-	@echo Removing output file for $(PLATFORM)...
+	@$(info Removing output file for $(PLATFORM)...)
 	@$(RMEXE_CMD)
-	@echo Done.
+	@$(info Done.)
 
 purge:
-	@echo "NUKING all build artifacts (all OS outputs)..."
+	@$(info NUKING all build artifacts (all OS outputs)...)
 ifeq ($(PLATFORM),Windows)
 	@if exist "$(OBJ_BASE_DIR)" rmdir /s /q "$(OBJ_BASE_DIR)"
 	@if exist "$(TARGET_BASE).exe" del /q "$(TARGET_BASE).exe"
@@ -281,26 +291,26 @@ else
 	@rm -f "$(TARGET_BASE)"
 	@rm -f "$(TARGET_BASE).exe"
 endif
-	@echo All build outputs removed.
+	@$(info All build outputs removed.)
 
 help:
 	@$(info )
-	@echo Available targets:
-	@echo   make / make release  - Build in release mode (-O2 -DNDEBUG)
-	@echo   make debug           - Build in debug mode (-Og -g -D_DEBUG)
-	@echo   make run             - Build and run (release mode)
-	@echo   make debug-run       - Build and run (debug mode)
-	@echo   make clean           - Remove current OS/mode objects + exe
-	@echo   make clean-output    - Remove only OS executable
-	@echo   make purge           - Remove all objects and all executables
-	@echo   make info            - Show build configuration
+	@$(info Available targets:)
+	@$(info   make / make release  - Build in release mode (-O2 -DNDEBUG))
+	@$(info   make debug           - Build in debug mode (-Og -g -D_DEBUG))
+	@$(info   make run             - Build and run (release mode))
+	@$(info   make debug-run       - Build and run (debug mode))
+	@$(info   make clean           - Remove current OS/mode objects + exe)
+	@$(info   make clean-output    - Remove only OS executable)
+	@$(info   make purge           - Remove all objects and all executables)
+	@$(info   make info            - Show build configuration)
 	@$(info )
-	@echo Configurable flags (set to true/false):
-	@echo   WALL=$(WALL)         - Enable -Wall warnings
-	@echo   WERROR=$(WERROR)     - Treat warnings as errors
-	@echo   WEXTRA=$(WEXTRA)     - Enable -Wextra warnings
-	@echo   WPEDANTIC=$(WPEDANTIC) - Enable -Wpedantic
-	@echo   WSHADOW=$(WSHADOW)   - Enable -Wshadow
+	@$(info Configurable flags (set to true/false):)
+	@$(info   WALL=$(WALL)         - Enable -Wall warnings)
+	@$(info   WERROR=$(WERROR)     - Treat warnings as errors)
+	@$(info   WEXTRA=$(WEXTRA)     - Enable -Wextra warnings)
+	@$(info   WPEDANTIC=$(WPEDANTIC) - Enable -Wpedantic)
+	@$(info   WSHADOW=$(WSHADOW)   - Enable -Wshadow)
 	@$(info )
-	@echo Example: make WERROR=false WEXTRA=true
+	@$(info Example: make WERROR=false WEXTRA=true)
 	@$(info )
