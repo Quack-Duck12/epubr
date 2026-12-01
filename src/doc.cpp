@@ -5,6 +5,10 @@
 // specificity and order < inline style < !important) and turn the result into Blocks and Runs.
 #include "doc.h"
 
+#ifndef LEXBOR_STATIC
+#define LEXBOR_STATIC  // lexbor is linked statically: its headers must not declare the functions as DLL imports
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
