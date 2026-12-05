@@ -27,6 +27,7 @@ struct Block {
     float leftFrac = 0, rightFrac = 0;   // the same, as a fraction of the column width
     float firstEm = 0, firstFrac = 0;    // text-indent (may be negative)
     float scale = 1.0f;                  // the block's own font size
+    float lineMul = 0;                   // line-height as a multiple of the font size; 0 = the book does not say
     float before = 0, after = 0;         // margins above and below, in body ems
     bool pageBreak = false;              // page-break-before: always
     float imgEm = 0, imgFrac = 0;        // requested image width (0 = natural)

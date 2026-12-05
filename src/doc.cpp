@@ -327,7 +327,7 @@ Len parseLen(const std::string& in) {
 enum Prop {
     P_NONE, P_DISPLAY, P_FONT_SIZE, P_FONT_FAMILY, P_FONT_WEIGHT, P_FONT_STYLE, P_FONT_VARIANT, P_FONT, P_TEXT_ALIGN, P_TEXT_INDENT,
     P_TEXT_TRANSFORM, P_TEXT_DECO, P_VALIGN, P_WHITE_SPACE, P_MARGIN, P_MARGIN_T, P_MARGIN_R, P_MARGIN_B, P_MARGIN_L,
-    P_PADDING, P_PADDING_T, P_PADDING_R, P_PADDING_B, P_PADDING_L, P_WIDTH, P_PB_BEFORE, P_LIST_STYLE, P_LIST_TYPE, P_VISIBILITY
+    P_PADDING, P_PADDING_T, P_PADDING_R, P_PADDING_B, P_PADDING_L, P_WIDTH, P_PB_BEFORE, P_LIST_STYLE, P_LIST_TYPE, P_VISIBILITY, P_LINE_HEIGHT
 };
 
 int propId(const std::string& n) {
@@ -342,7 +342,7 @@ int propId(const std::string& n) {
         {"padding-top", P_PADDING_T}, {"padding-right", P_PADDING_R}, {"padding-bottom", P_PADDING_B}, {"padding-left", P_PADDING_L},
         {"padding-block-start", P_PADDING_T}, {"padding-block-end", P_PADDING_B}, {"padding-inline-start", P_PADDING_L},
         {"padding-inline-end", P_PADDING_R}, {"width", P_WIDTH}, {"page-break-before", P_PB_BEFORE}, {"break-before", P_PB_BEFORE},
-        {"list-style", P_LIST_STYLE}, {"list-style-type", P_LIST_TYPE}, {"visibility", P_VISIBILITY},
+        {"list-style", P_LIST_STYLE}, {"list-style-type", P_LIST_TYPE}, {"visibility", P_VISIBILITY}, {"line-height", P_LINE_HEIGHT},
     };
     auto it = M.find(n);
     return it == M.end() ? P_NONE : it->second;
@@ -606,6 +606,7 @@ struct Style {
     uint8_t st = 0;       // ST_BOLD | ST_ITALIC | ST_SC | ST_UNDER | ST_STRIKE | ST_SUP | ST_SUB
     uint8_t align = 0;    // 0 reader default, 1 left, 2 center, 3 right, 4 justify
     uint8_t tt = 0;       // text-transform: 1 upper, 2 lower, 3 capitalize
+    float lineMul = 0;    // line-height as a multiple of the font size, 0 = not specified ("normal")
     uint16_t fam = 0;     // embedded font family (font-family), 0 = the reader's own
     bool pre = false, listNone = false;
     float indEm = 0, indFrac = 0;                    // text-indent, computed
@@ -656,6 +657,29 @@ void applyBox(Len* four, const std::string& v) {  // margin / padding shorthand 
     four[0] = a; four[1] = b; four[2] = c; four[3] = d;
 }
 
+// line-height: a plain number, a percentage, or a length. Result is a multiple of the element's own font size, 0 for
+// "normal" or anything not understood (then the reader's own line spacing applies). Kept within a sane range.
+bool parseLineHeight(const std::string& in, float scale, float& out) {
+    std::string t = lower(trim(in));
+    if (t.empty()) return false;
+    if (t == "normal") { out = 0; return true; }
+    char* end = nullptr;
+    double v = strtod(t.c_str(), &end);
+    if (end == t.c_str() || !(v > 0)) return false;
+    std::string u = trim(std::string(end));
+    double m;
+    if (u.empty()) m = v;
+    else {
+        Len l = parseLen(t);
+        if (l.k == Len::Em) m = l.v;
+        else if (l.k == Len::Pct) m = l.v / 100.0;
+        else if (l.k == Len::Abs && l.v > 0) m = l.v / std::max(0.35f, scale);
+        else return false;
+    }
+    out = (float)std::clamp(m, 1.0, 3.0);
+    return true;
+}
+
 void applyDecl(Style& s, float parentScale, const Decl& d, DocEnv& env) {
     const std::string& v = d.val;
     if (v == "inherit" || v == "initial" || v == "unset" || v == "revert") return;
@@ -673,6 +697,7 @@ void applyDecl(Style& s, float parentScale, const Decl& d, DocEnv& env) {
             break;
         }
         case P_FONT_SIZE: applyFontSize(s, parentScale, v); break;
+        case P_LINE_HEIGHT: { float lm; if (parseLineHeight(v, s.scale, lm)) s.lineMul = lm; break; }
         case P_FONT_FAMILY: s.fam = resolveFamilyList(env, v); break;
         case P_FONT_WEIGHT: {
             if (v == "bold" || v == "bolder") s.st |= ST_BOLD;
@@ -697,14 +722,20 @@ void applyDecl(Style& s, float parentScale, const Decl& d, DocEnv& env) {
             for (size_t ti = 0; ti < toks.size(); ++ti) {
                 std::string tk = toks[ti];
                 size_t sl = tk.find('/');
-                if (sl != std::string::npos && sl > 0) tk = tk.substr(0, sl);
+                std::string lhTok;
+                if (sl != std::string::npos && sl > 0) { lhTok = tk.substr(sl + 1); tk = tk.substr(0, sl); }
                 if (tk.empty()) continue;
                 if (tk == "italic" || tk == "oblique") t.st |= ST_ITALIC;
                 else if (tk == "bold" || tk == "bolder") t.st |= ST_BOLD;
                 else if (tk == "small-caps") t.st |= ST_SC;
                 else if (tk == "normal") continue;
                 else if (isdigit((unsigned char)tk[0]) && tk.find_first_not_of("0123456789") == std::string::npos) { if (atoi(tk.c_str()) >= 600) t.st |= ST_BOLD; }
-                else if (applyFontSize(t, parentScale, tk)) { gotSize = true; famFrom = ti + 1; break; }
+                else if (applyFontSize(t, parentScale, tk)) {
+                    gotSize = true; famFrom = ti + 1;
+                    float lm;
+                    if (!lhTok.empty() && parseLineHeight(lhTok, t.scale, lm)) t.lineMul = lm;
+                    break;
+                }
             }
             if (gotSize) {
                 std::string fl;  // what follows the size is the family list
@@ -938,6 +969,7 @@ struct Walker {
 
     static void applyBlockStyle(Block& b, const Style& bs) {
         b.align = bs.align;
+        b.lineMul = bs.lineMul;
         b.leftEm = std::max(0.0f, bs.insL + bs.ownL);
         b.rightEm = std::max(0.0f, bs.insR + bs.ownR);
         b.leftFrac = std::max(0.0f, bs.insLF + bs.ownLF);
@@ -1043,7 +1075,7 @@ struct Walker {
 
         // ---- style: inherit, reader defaults, book CSS, inline
         Style s;
-        s.scale = parent.scale; s.st = parent.st; s.align = parent.align; s.tt = parent.tt; s.pre = parent.pre; s.fam = parent.fam;
+        s.scale = parent.scale; s.st = parent.st; s.align = parent.align; s.tt = parent.tt; s.pre = parent.pre; s.fam = parent.fam; s.lineMul = parent.lineMul;
         s.listNone = parent.listNone; s.indEm = parent.indEm; s.indFrac = parent.indFrac;
         s.insL = parent.insL + parent.ownL; s.insR = parent.insR + parent.ownR;
         s.insLF = parent.insLF + parent.ownLF; s.insRF = parent.insRF + parent.ownRF;

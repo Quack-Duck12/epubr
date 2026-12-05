@@ -73,7 +73,9 @@ struct App {
     float dpi = 1;
     int fontPt = 20, theme = 0, colIdx = 1;
     float spacing = 1.5f;
-    bool justify = true, smooth = true, pinBar = false;
+    bool smooth = true, pinBar = false;
+    int alignMode = 0;          // text alignment: 0 follow the book, 1 justify, 2 left
+    int lineMode = 0;           // line spacing: 0 follow the book's line-height (spacing is the fallback), 1 always use spacing
     int dualMode = 2;  // 0 single page, 1 dual page, 2 auto (dual while fullscreen)
     bool full = false, keyRepeat = false, clickRepeat = false, holdOn = false;
     double holdNext = 0;
@@ -130,6 +132,9 @@ struct App {
     int focus = 0;                  // text field with keyboard focus: 1 search, 2..5 organize fields
     bool swallowSlash = false, focusSet = false, pressed = false, rclick = false, block = false;
     float hScroll = 0, hContentH = 0;
+    float hTarget = 0;          // where the home screen is scrolling to (hScroll eases towards it when smooth scrolling is on)
+    bool midScroll = false;     // middle button held on the home screen: scroll speed follows the distance from midOrigin
+    Vector2 midOrigin{0, 0};
     bool menuOn = false, editOn = false;
     int menuMode = 0;
     std::string menuPath, editPath, edCat, edTags, edSeries, edNo;
@@ -434,7 +439,7 @@ void loadLegacyState(const std::string& path) {
         while (std::getline(ss, x, '\t')) f.push_back(x);
         if (f.size() >= 4 && f[0] == "S") {
             A.fontPt = std::clamp(atoi(f[1].c_str()), 10, 48); A.theme = std::clamp(atoi(f[2].c_str()), 0, 3); A.fonts.setSans(atoi(f[3].c_str()) != 0);
-            if (f.size() >= 9) { A.spacing = std::clamp(atoi(f[4].c_str()) / 100.0f, 1.2f, 2.2f); A.colIdx = std::clamp(atoi(f[5].c_str()), 0, 2); A.justify = atoi(f[6].c_str()) != 0; A.smooth = atoi(f[7].c_str()) != 0; A.pinBar = atoi(f[8].c_str()) != 0; if (f.size() >= 10) A.dualMode = std::clamp(atoi(f[9].c_str()), 0, 2); }
+            if (f.size() >= 9) { A.spacing = std::clamp(atoi(f[4].c_str()) / 100.0f, 1.2f, 2.2f); A.colIdx = std::clamp(atoi(f[5].c_str()), 0, 2); A.smooth = atoi(f[7].c_str()) != 0; A.pinBar = atoi(f[8].c_str()) != 0; if (f.size() >= 10) A.dualMode = std::clamp(atoi(f[9].c_str()), 0, 2); }
         } else if (f.size() >= 4 && f[0] == "B") {
             A.saved.push_back(Recent{f[1], f.size() > 4 ? f[4] : baseName(f[1]), atoi(f[2].c_str()), (float)atof(f[3].c_str()), f.size() > 5 ? (float)atof(f[5].c_str()) : 0.0f});
         } else if (f.size() >= 5 && f[0] == "M") A.marks.push_back(Mark{f[1], atoi(f[2].c_str()), (float)atof(f[3].c_str()), f[4]});
@@ -459,7 +464,7 @@ bool loadIniState(const std::string& path) {
     A.fonts.setSans(num("sans", 0) != 0);
     A.spacing = std::clamp((float)atof(iniGet(ini, "settings", "line_spacing", "1.50").c_str()), 1.2f, 2.2f);
     A.colIdx = std::clamp(num("column_width", 1), 0, 2);
-    A.justify = num("justify", 1) != 0; A.smooth = num("smooth_scroll", 1) != 0;
+    A.alignMode = std::clamp(num("text_align", 0), 0, 2); A.lineMode = std::clamp(num("line_mode", 0), 0, 1); A.smooth = num("smooth_scroll", 1) != 0;
     A.pinBar = num("pin_toolbar", 0) != 0; A.dualMode = std::clamp(num("page_layout", 2), 0, 2);
     A.sortMode = std::clamp(num("home_sort", 0), 0, 4);
     int rc = std::clamp(num("recent_count", 0), 0, 20000);
@@ -504,7 +509,8 @@ std::map<std::string, std::string> settingsMap() {
     m["sans"] = A.fonts.isSans() ? "1" : "0";
     m["line_spacing"] = b;
     m["column_width"] = std::to_string(A.colIdx);
-    m["justify"] = A.justify ? "1" : "0";
+    m["text_align"] = std::to_string(A.alignMode);
+    m["line_mode"] = std::to_string(A.lineMode);
     m["smooth_scroll"] = A.smooth ? "1" : "0";
     m["pin_toolbar"] = A.pinBar ? "1" : "0";
     m["page_layout"] = std::to_string(A.dualMode);
@@ -527,7 +533,8 @@ void applySettings(const std::map<std::string, std::string>& m) {
     A.fonts.setSans(num("sans", 0) != 0);
     A.spacing = std::clamp((float)atof(str("line_spacing", "1.50").c_str()), 1.2f, 2.2f);
     A.colIdx = std::clamp(num("column_width", 1), 0, 2);
-    A.justify = num("justify", 1) != 0;
+    A.alignMode = std::clamp(num("text_align", 0), 0, 2);
+    A.lineMode = std::clamp(num("line_mode", 0), 0, 1);
     A.smooth = num("smooth_scroll", 1) != 0;
     A.pinBar = num("pin_toolbar", 0) != 0;
     A.dualMode = std::clamp(num("page_layout", 2), 0, 2);
@@ -825,7 +832,7 @@ void relayout(float frac) {  // frac = scroll / height to preserve, or <0 to com
     if (!A.book) return;
     bool dual = dualOn();
     LayoutIn in{A.colW, A.bodyPx, A.spacing, dual ? A.dualPageH * 0.95f : A.viewH * 0.9f, A.dpi,
-                dual ? 0.0f : A.bodyPx * 1.2f, dual ? 0.0f : A.bodyPx * 4.0f, A.justify};
+                dual ? 0.0f : A.bodyPx * 1.2f, dual ? 0.0f : A.bodyPx * 4.0f, (uint8_t)A.alignMode, A.lineMode == 0};
     layoutChapter(A.fonts, A.doc, in, imgDims, A.lay);
     A.pageTops.clear();
     if (dual) {  // cut the chapter into pages on line boundaries
@@ -1035,7 +1042,7 @@ void restoreBackupFrom(const std::string& src) {
     }
     A.book.reset(); A.css.reset(); A.fonts.clearBookFonts(); A.saved.clear(); A.marks.clear(); A.ignored.clear(); A.covers.clear();
     A.fontPt = 20; A.theme = 0; A.fonts.setSans(false); A.spacing = 1.5f; A.colIdx = 1; A.booksDirSetting.clear(); A.scanSub = true;
-    A.justify = true; A.smooth = true; A.pinBar = false; A.dualMode = 2;
+    A.alignMode = 0; A.lineMode = 0; A.smooth = true; A.pinBar = false; A.dualMode = 2;
     if (isDb) {
         db::close();
         std::error_code ec;
@@ -1392,7 +1399,7 @@ void resetLibrary() {
     A.ignored.clear();
     db::clearLibrary();
     A.marksSig.clear(); A.ignSig.clear();
-    A.hsQuery.clear(); A.hVal.clear(); A.hScroll = 0;
+    A.hsQuery.clear(); A.hVal.clear(); A.hScroll = A.hTarget = 0;
     A.menuOn = A.editOn = false; A.focus = 0;
     saveState();
     toast("Library reset");
@@ -2283,7 +2290,7 @@ void panelView() {
     float u = A.uiPx, pad = u * 1.1f, gap = u * 0.6f, cardH = u * 4.6f, row = u * 2.4f;
     int nth = (int)THEMES.size(), vis = std::min(3, nth);
     float h = pad + u * 1.7f + cardH + u * 0.8f + u * 1.7f + row + u * 0.8f + u * 1.7f + row + u * 0.8f + u * 1.7f + row + u * 0.2f + u * 1.3f + pad;
-    h += row * 2;  // the two font fallback switches
+    h += u * 0.8f + u * 1.7f + row * 2;  // the BEHAVIOUR section: top bar, smooth scrolling
     Rectangle r = beginPanel(P_VIEW, u * 25, h);
     float x = r.x + pad, iw = r.width - pad * 2, y = r.y + pad - A.pScroll;
     section("THEME", x, y);
@@ -2344,32 +2351,64 @@ void panelView() {
                      : wantDual && !dualOn() ? "Window too narrow for two pages"
                      : A.dualMode == 1 ? "Two pages side by side" : "One scrolling page";
     label(hint, x, y, u * 1.3f, 0, (int)(u * 0.8f), t.dim);
-    endPanel(r, y + u * 1.3f);
+    y += u * 1.3f + u * 0.8f;
+    section("BEHAVIOUR", x, y);
+    y += u * 1.7f;
+    label("Always show top bar", x, y, row, 0, A.uiPx, t.fg);
+    if (toggle(Rectangle{x, y, iw, row}, A.pinBar)) { A.pinBar = !A.pinBar; markSave(); A.dirty = true; }
+    y += row;
+    label("Smooth scrolling", x, y, row, 0, A.uiPx, t.fg);
+    if (toggle(Rectangle{x, y, iw, row}, A.smooth)) { A.smooth = !A.smooth; markSave(); A.dirty = true; }
+    y += row;
+    endPanel(r, y);
 }
 
 void panelText() {
     const Theme& t = TH();
-    float u = A.uiPx, pad = u * 1.1f, row = u * 2.7f;
-    float h = pad + row * 6 + u * 0.4f + u * 2.4f + pad;
-    Rectangle r = beginPanel(P_TEXT, u * 24, h);
+    float u = A.uiPx, pad = u * 1.1f, row = u * 2.6f, rh = u * 2.0f, secH = u * 1.7f, gapS = u * 0.8f, hintH = u * 1.4f;
+    bool custom = A.lineMode == 1;
+    float h = pad + secH + row * (3 + (custom ? 1 : 0)) + hintH + gapS + secH + row * 4 + hintH + gapS + u * 2.4f + pad;
+    Rectangle r = beginPanel(P_TEXT, u * 26, h);
     float x = r.x + pad, iw = r.width - pad * 2, y = r.y + pad - A.pScroll;
-    float rh = u * 2.1f;
+    auto seg = [&](float w, const std::vector<std::string>& labels, int sel) {
+        return segmented(Rectangle{x + iw - w, y + (row - rh) / 2, w, rh}, labels, sel);
+    };
 
-    label("Line spacing", x, y, row, 0, A.uiPx, t.fg);
-    char sp[16];
-    snprintf(sp, sizeof sp, "%.1f", A.spacing);
-    int s = stepper(x + iw, y + (row - rh) / 2, rh, sp, u * 3.2f);
-    if (s) {
-        float ns = std::clamp((float)std::lround((A.spacing + s * 0.1f) * 10) / 10.0f, 1.2f, 2.2f);
-        defer([ns] { A.spacing = ns; relayout(-1); saveState(); });
-    }
-    y += row;
-
+    // ---- layout: what the reader decides. "Book" means the book's own CSS decides (the default).
+    section("LAYOUT", x, y);
+    y += secH;
     label("Column width", x, y, row, 0, A.uiPx, t.fg);
-    int k = segmented(Rectangle{x + iw - u * 13.5f, y + (row - rh) / 2, u * 13.5f, rh}, {"Narrow", "Medium", "Wide"}, A.colIdx);
+    int k = seg(u * 14.0f, {"Narrow", "Medium", "Wide"}, A.colIdx);
     if (k >= 0 && k != A.colIdx) defer([k] { A.colIdx = k; relayout(-1); saveState(); });
     y += row;
 
+    label("Line spacing", x, y, row, 0, A.uiPx, t.fg);
+    k = seg(u * 10.0f, {"Book", "Custom"}, A.lineMode);
+    if (k >= 0 && k != A.lineMode) defer([k] { A.lineMode = k; relayout(-1); saveState(); });
+    y += row;
+    if (custom) {
+        label("Spacing", x + u * 1.2f, y, row, 0, A.uiPx, t.dim);
+        char sp[16];
+        snprintf(sp, sizeof sp, "%.1f", A.spacing);
+        int st = stepper(x + iw, y + (row - rh) / 2, rh, sp, u * 3.2f);
+        if (st) {
+            float ns = std::clamp((float)std::lround((A.spacing + st * 0.1f) * 10) / 10.0f, 1.2f, 2.2f);
+            defer([ns] { A.spacing = ns; relayout(-1); saveState(); });
+        }
+        y += row;
+    }
+
+    label("Alignment", x, y, row, 0, A.uiPx, t.fg);
+    k = seg(u * 15.5f, {"Book", "Justify", "Left"}, A.alignMode);
+    if (k >= 0 && k != A.alignMode) defer([k] { A.alignMode = k; relayout(-1); saveState(); });
+    y += row;
+    label("Book follows the book's own line height and alignment", x, y, hintH, 0, (int)(u * 0.8f), t.dim);
+    y += hintH + gapS;
+
+    // ---- the book's own styling
+    section("BOOK STYLING", x, y);
+    y += secH;
+    bool fmt = A.bookCss, fnt = A.bookCss && A.bookFonts;
     label("Use the book's formatting", x, y, row, 0, A.uiPx, t.fg);
     if (toggle(Rectangle{x, y, iw, row}, A.bookCss)) defer([] {
         A.bookCss = !A.bookCss;
@@ -2378,33 +2417,21 @@ void panelText() {
     });
     y += row;
 
-    label("Use the book's fonts", x, y, row, 0, A.uiPx, A.bookCss ? t.fg : t.dim);
-    if (toggle(Rectangle{x, y, iw, row}, A.bookFonts)) defer([] { A.bookFonts = !A.bookFonts; refontBook(); });
+    label("Use the book's fonts", x, y, row, 0, A.uiPx, fmt ? t.fg : t.dim);
+    if (toggle(Rectangle{x, y, iw, row}, A.bookFonts) && fmt) defer([] { A.bookFonts = !A.bookFonts; refontBook(); });
     y += row;
 
-    bool fb = A.bookCss && A.bookFonts;
-    label("Installed fonts if missing", x, y, row, 0, A.uiPx, fb ? t.fg : t.dim);
-    if (toggle(Rectangle{x, y, iw, row}, A.sysFonts)) defer([] { A.sysFonts = !A.sysFonts; refontBook(); });
+    label("If the book's font is missing, try:", x + u * 1.2f, y, hintH, 0, (int)(u * 0.8f), fnt ? t.dim : al(t.dim, 130));
+    y += hintH;
+    label("Installed fonts", x + u * 1.2f, y, row, 0, A.uiPx, fnt ? t.fg : t.dim);
+    if (toggle(Rectangle{x, y, iw, row}, A.sysFonts) && fnt) defer([] { A.sysFonts = !A.sysFonts; refontBook(); });
     y += row;
+    label("epubr fonts folder", x + u * 1.2f, y, row, 0, A.uiPx, fnt ? t.fg : t.dim);
+    if (toggle(Rectangle{x, y, iw, row}, A.packFonts) && fnt) defer([] { A.packFonts = !A.packFonts; refontBook(); });
+    y += row + gapS;
 
-    label("epubr fonts if missing", x, y, row, 0, A.uiPx, fb ? t.fg : t.dim);
-    if (toggle(Rectangle{x, y, iw, row}, A.packFonts)) defer([] { A.packFonts = !A.packFonts; refontBook(); });
-    y += row;
-
-    label("Justify text", x, y, row, 0, A.uiPx, t.fg);
-    if (toggle(Rectangle{x, y, iw, row}, A.justify)) defer([] { A.justify = !A.justify; relayout(-1); saveState(); });
-    y += row;
-
-    label("Smooth scrolling", x, y, row, 0, A.uiPx, t.fg);
-    if (toggle(Rectangle{x, y, iw, row}, A.smooth)) { A.smooth = !A.smooth; markSave(); A.dirty = true; }
-    y += row;
-
-    label("Always show top bar", x, y, row, 0, A.uiPx, t.fg);
-    if (toggle(Rectangle{x, y, iw, row}, A.pinBar)) { A.pinBar = !A.pinBar; markSave(); A.dirty = true; }
-    y += row + u * 0.4f;
-
-    if (btnO(Rectangle{x, y, iw, u * 2.4f}, "Reset to defaults"))
-        defer([] { A.fontPt = 20; A.spacing = 1.5f; A.colIdx = 1; A.justify = true; A.smooth = true; A.pinBar = false; A.bookCss = true; A.bookFonts = true; A.sysFonts = true; A.packFonts = true; A.fonts.clearBookFonts(); if (A.book) openChapter(A.chap, A.lay.height > 0 ? A.scroll / A.lay.height : 0.0f); else relayout(-1); saveState(); });
+    if (btnO(Rectangle{x, y, iw, u * 2.4f}, "Reset to book defaults"))
+        defer([] { A.spacing = 1.5f; A.lineMode = 0; A.alignMode = 0; A.colIdx = 1; A.bookCss = true; A.bookFonts = true; A.sysFonts = true; A.packFonts = true; A.fonts.clearBookFonts(); if (A.book) openChapter(A.chap, A.lay.height > 0 ? A.scroll / A.lay.height : 0.0f); else relayout(-1); saveState(); });
     endPanel(r, y + u * 2.4f);
 }
 
@@ -2904,7 +2931,7 @@ void drawHome() {
     {
         float h = u * 2.4f, w = std::min(cw, u * 38);
         int c = segmented(Rectangle{x0, y, w, h}, {DIMS[0], DIMS[1], DIMS[2], DIMS[3]}, A.hDim);
-        if (c >= 0 && c != A.hDim) { A.hDim = c; A.hVal.clear(); A.hScroll = 0; A.dirty = true; }
+        if (c >= 0 && c != A.hDim) { A.hDim = c; A.hVal.clear(); A.hScroll = A.hTarget = 0; A.dirty = true; }
     }
     y += u * 3.2f;
 
@@ -2961,7 +2988,7 @@ void drawHome() {
             for (auto& c : chips) {
                 float w = textW(c.text, 0, A.uiPx) + u * 1.8f;
                 if (tx + w > x0 + cw && tx > x0) { tx = x0; y += row; }
-                if (btn(Rectangle{tx, y, w, th}, c.text, activeKey == c.key)) { A.hVal = c.key; A.hScroll = 0; A.dirty = true; }
+                if (btn(Rectangle{tx, y, w, th}, c.text, activeKey == c.key)) { A.hVal = c.key; A.hScroll = A.hTarget = 0; A.dirty = true; }
                 tx += w + u * 0.35f;
             }
             y += row;
@@ -3081,6 +3108,7 @@ void drawHome() {
     A.hContentH = y + A.hScroll;
     float maxS = std::max(0.0f, A.hContentH - A.H);
     if (A.hScroll > maxS) { A.hScroll = maxS; A.dirty = true; }
+    if (A.hTarget > maxS) A.hTarget = maxS;
     if (A.coverPending) A.dirty = true;
     evictCovers();
 }
@@ -3413,6 +3441,28 @@ void panelSettings() {
 }
 
 // ---------------------------------------------------------------- render
+// ---- home screen scrolling: wheel, keys and the middle button all move hTarget; the frame loop eases hScroll to it
+float homeMax() { return std::max(0.0f, A.hContentH - A.H); }
+void homeScrollBy(float d) {
+    A.hTarget = std::clamp(A.hTarget + d, 0.0f, homeMax());
+    if (!A.smooth) A.hScroll = A.hTarget;
+    A.dirty = true;
+}
+
+// Marker drawn where the middle button was pressed: a ring with arrows; the arrow on the side being scrolled lights up.
+void drawMidMarker() {
+    if (!A.midScroll) return;
+    const Theme& t = TH();
+    float u = A.uiPx, r = u * 1.5f, cx = A.midOrigin.x, cy = A.midOrigin.y;
+    float dy = A.mouse.y - cy, dead = u * 0.8f;
+    bool up = dy < -dead, dn = dy > dead;
+    DrawCircleV(Vector2{cx, cy}, r, al(t.panel, 240));
+    DrawCircleLines((int)cx, (int)cy, r, al(t.dim, 170));
+    DrawCircleV(Vector2{cx, cy}, std::max(2.0f, u * 0.22f), al(t.dim, 200));
+    tri(cx, cy - r * 0.55f, u * 0.42f, 0, up ? t.accent : al(t.dim, 190));
+    tri(cx, cy + r * 0.55f, u * 0.42f, 2, dn ? t.accent : al(t.dim, 190));
+}
+
 void render() {
     const Theme& t = TH();
     A.hand = false;
@@ -3445,6 +3495,7 @@ void render() {
     if (A.pressed && !A.focusSet && !A.editOn) A.focus = 0;  // click elsewhere leaves a text field
     drawToast();
     A.fonts.flush();
+    drawMidMarker();
     if (!A.shotPath.empty()) {  // dev: export one frame and quit
         Image im = LoadImageFromScreen();
         ExportImage(im, A.shotPath.c_str());
@@ -3561,7 +3612,7 @@ void onKey(int c) {
     if (c == KEY_S) { togglePanel(P_TEXT); return; }
     if (!A.book) {  // Home screen keys
         float page = A.H * 0.8f, u = A.uiPx;
-        auto sc = [&](float d) { A.hScroll = std::clamp(A.hScroll + d, 0.0f, std::max(0.0f, A.hContentH - A.H)); A.dirty = true; };
+        auto sc = [&](float d) { homeScrollBy(d); };
         if (c == KEY_SLASH) { A.focus = 1; A.swallowSlash = true; A.dirty = true; }
         else if (c == KEY_DOWN || c == KEY_J) sc(u * 4);
         else if (c == KEY_UP || c == KEY_K) sc(-u * 4);
@@ -3664,6 +3715,13 @@ void onMouse(double now) {
     if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && !A.book && A.panel == P_NONE) { A.rclick = true; A.dirty = true; }
     A.pressed = pressed;
     float u = A.uiPx;
+    if (!A.book && IsMouseButtonPressed(MOUSE_BUTTON_MIDDLE) && !A.modalOn() && A.hContentH > A.H + 1 && m.y > barH() &&
+        (A.panel == P_NONE || !CheckCollisionPointRec(m, A.pRect))) {  // hold the middle button on the home screen: scroll by dragging
+        A.midScroll = true;
+        A.midOrigin = m;
+        A.hTarget = A.hScroll;
+        A.dirty = true;
+    }
     bool onBar = A.barT > 0.5f && m.y < barH();
 
     Vector2 wheel = GetMouseWheelMoveV();
@@ -3673,7 +3731,7 @@ void onMouse(double now) {
             A.pScroll = std::clamp(A.pScroll - wheel.y * u * 2.5f, 0.0f, std::max(0.0f, A.pContentH - A.pRect.height));
             A.dirty = true;
         } else if (!A.book) {
-            if (!A.modalOn()) { A.hScroll = std::clamp(A.hScroll - wheel.y * u * 4, 0.0f, std::max(0.0f, A.hContentH - A.H)); A.dirty = true; }
+            if (!A.modalOn() && !A.midScroll) homeScrollBy(-wheel.y * u * 5);
         } else if (A.panel != P_HELP) {
             if (dualOn()) { A.wheelAcc += -wheel.y; if (std::fabs(A.wheelAcc) >= 1.0f) { scrollBy(A.wheelAcc); A.wheelAcc = 0; } }
             else scrollBy(-wheel.y * A.bodyPx * 3.0f);
@@ -3937,6 +3995,28 @@ int main(int argc, char** argv) {
             A.dirty = true;
         }
 
+        // home screen: middle-button scrolling (speed grows with the distance from where it was pressed), else easing
+        if (!A.book) {
+            float mx = homeMax();
+            if (A.midScroll) {
+                if (!IsMouseButtonDown(MOUSE_BUTTON_MIDDLE) || A.modalOn()) { A.midScroll = false; A.hTarget = A.hScroll; A.dirty = true; }
+                else {
+                    float d = A.mouse.y - A.midOrigin.y, dead = A.uiPx * 0.8f, ad = std::fabs(d);
+                    if (ad > dead) {
+                        float e = ad - dead, v = (d < 0 ? -1.0f : 1.0f) * e * (7.0f + e * 0.035f);   // px per second
+                        float ns = std::clamp(A.hScroll + v * (float)dt, 0.0f, mx);
+                        if (ns != A.hScroll) { A.hScroll = A.hTarget = ns; A.dirty = true; }
+                    }
+                }
+            } else if (!A.smooth) {
+                if (A.hScroll != A.hTarget) { A.hScroll = A.hTarget; A.dirty = true; }
+            } else if (std::fabs(A.hTarget - A.hScroll) > 0.3f) {
+                A.hScroll += (A.hTarget - A.hScroll) * (float)(1.0 - std::exp(-dt * 20.0));
+                if (std::fabs(A.hTarget - A.hScroll) <= 0.3f) A.hScroll = A.hTarget;
+                A.dirty = true;
+            }
+        } else if (A.midScroll) A.midScroll = false;
+
         // toast fade, caret blink
         if (A.toastUntil > 0) { A.dirty = true; if (now >= A.toastUntil) A.toastUntil = 0; }
         if (A.panel == P_FIND || A.focus) { int b = (int)(now * 2); if (b != lastBlink) { lastBlink = b; A.dirty = true; } }
@@ -3950,6 +4030,7 @@ int main(int argc, char** argv) {
             if (A.hand || A.overLink >= 0 || (A.book && A.mouse.y >= A.viewH && A.panel == P_NONE) ||
                 (A.panel == P_TOC && A.book && tocRowAt(A.mouse) >= 0)) cur = MOUSE_CURSOR_POINTING_HAND;
             else if (A.overText) cur = MOUSE_CURSOR_IBEAM;
+            if (A.midScroll) cur = MOUSE_CURSOR_RESIZE_NS;
             SetMouseCursor(cur);
         } else { PollInputEvents(); WaitTime(0.008); }  // idle: ~0% CPU
     }

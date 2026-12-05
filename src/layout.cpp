@@ -150,7 +150,7 @@ void layoutChapter(Fonts& F, const Chapter& ch, const LayoutIn& in, const ImgDim
         }
         if (!maxPx) maxPx = bpx;
         if (!domPx) { domPx = maxPx; domFam = maxFam; }
-        float lineH = maxPx * in.spacing;
+        float lineH = maxPx * ((in.bookLines && b.lineMul > 0) ? b.lineMul : in.spacing);
         float spW = F.adv(0, domPx, ' ', domFam);
         float asc = F.ascent(0, maxPx, maxFam), desc = F.descent(0, maxPx, maxFam);
         float baseOff = (lineH - (asc + desc)) / 2 + asc;
@@ -159,8 +159,8 @@ void layoutChapter(Fonts& F, const Chapter& ch, const LayoutIn& in, const ImgDim
         bool justify = false;
         if (b.align == 2) mode = 2;
         else if (b.align == 3) mode = 3;
-        else if (b.align == 4) justify = in.justify && b.kind != Block::Pre;
-        else if (b.align == 0) justify = in.justify && b.kind == Block::Para;
+        else if (b.align == 4) justify = in.align != 2 && b.kind != Block::Pre;           // the book asks for it; "Left" overrides
+        else if (b.align == 0 || b.align == 1) justify = in.align == 1 && b.kind == Block::Para;  // only when the reader forces it
 
         // width of each unbreakable group (a word, or the pieces of a small-caps word)
         gw.assign(toks.size(), 0.0f);

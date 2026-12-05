@@ -33,7 +33,8 @@ struct LayoutIn {
     float maxImgH;
     float imgCap;      // max image upscale
     float padTop, padBottom;
-    bool justify = true;
+    uint8_t align = 0;     // 0 follow the book's own text-align, 1 justify, 2 left
+    bool bookLines = true; // use the book's line-height where it gives one (spacing is the fallback)
 };
 
 using ImgDims = std::function<bool(const std::string&, int&, int&)>;
