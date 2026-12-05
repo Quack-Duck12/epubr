@@ -96,8 +96,8 @@ endif
 # ========================
 # Include + lib paths
 # ========================
-INCLUDES := -I"$(CURDIR)/include" -I"$(CURDIR)/third_party/lexbor"
-COMMON_LDFLAGS := -L"$(CURDIR)/lib/$(PLATFORM)" -L"$(CURDIR)/lib" -llexbor -lraylib $(CUSTOM_LIBS)
+INCLUDES := -I"$(CURDIR)/include" -I"$(CURDIR)/third_party/lexbor" -I"$(CURDIR)/third_party/sqlite"
+COMMON_LDFLAGS := -L"$(CURDIR)/lib/$(PLATFORM)" -L"$(CURDIR)/lib" -llexbor -lsqlite3 -lraylib $(CUSTOM_LIBS)
 LDFLAGS := $(COMMON_LDFLAGS) $(PLATFORM_LIBS)
 
 # ========================
@@ -144,7 +144,7 @@ else
     RMLEX_CMD = rm -f "lib/$(PLATFORM)/liblexbor.a"
 endif
 
-.PHONY: all build debug release run clean clean-output help info debug-run purge lexbor
+.PHONY: all build debug release run clean clean-output help info debug-run purge lexbor sqlite
 
 # ========================
 # Targets
@@ -231,7 +231,39 @@ lexbor:
 	@$(RMLEX_CMD)
 	@$(MAKE) $(LEX_LIB)
 
-$(TARGET): $(OBJECTS) $(LEX_LIB)
+# ========================
+# SQLite (public domain), built once into lib/<platform>/libsqlite3.a. "make sqlite" rebuilds it.
+# ========================
+SQL_DIR := third_party/sqlite
+SQL_OBJ_DIR := $(OBJ_BASE_DIR)/$(PLATFORM)/sqlite
+SQL_OBJ := $(SQL_OBJ_DIR)/sqlite3.o
+SQL_LIB := lib/$(PLATFORM)/libsqlite3.a
+SQL_CFLAGS := -O2 -DNDEBUG -w -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION=1 -DSQLITE_DEFAULT_FOREIGN_KEYS=1 -DSQLITE_DQS=0 \
+    -DSQLITE_OMIT_DEPRECATED=1 -DSQLITE_OMIT_SHARED_CACHE=1 -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_USE_ALLOCA=1 -DSQLITE_LIKE_DOESNT_MATCH_BLOBS=1
+
+$(SQL_OBJ): $(SQL_DIR)/sqlite3.c $(SQL_DIR)/sqlite3.h | $(SQL_OBJ_DIR)
+	$(info Compiling SQLite (once, about half a minute) ...)
+	$(CC) $(SQL_CFLAGS) -c "$<" -o "$@"
+
+ifeq ($(PLATFORM),Windows)
+SQL_MKDIR = if not exist "$(SQL_OBJ_DIR)" mkdir "$(SQL_OBJ_DIR)"
+RMSQL_CMD = if exist "lib\$(PLATFORM)\libsqlite3.a" del /q "lib\$(PLATFORM)\libsqlite3.a"
+else
+SQL_MKDIR = mkdir -p "$(SQL_OBJ_DIR)"
+RMSQL_CMD = rm -f "lib/$(PLATFORM)/libsqlite3.a"
+endif
+$(SQL_OBJ_DIR):
+	@$(SQL_MKDIR)
+
+$(SQL_LIB): $(SQL_OBJ)
+	@$(RMSQL_CMD)
+	@$(AR) rcs "$@" "$(SQL_OBJ)"
+
+sqlite:
+	@$(RMSQL_CMD)
+	@$(MAKE) $(SQL_LIB)
+
+$(TARGET): $(OBJECTS) $(LEX_LIB) $(SQL_LIB)
 	@$(info )
 	@$(info Linking...)
 	$(LINKER) $(OBJECTS) $(LDFLAGS) -o "$(TARGET)"

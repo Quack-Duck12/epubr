@@ -14,7 +14,8 @@ struct TocEntry {
 
 struct Epub {
     std::string detail;                 // extra diagnostics when load() fails (for the log)
-    std::string title, author, publisher, language, coverPath, series;
+    std::vector<std::string> authors;   // every dc:creator, in order
+    std::string title, author, publisher, language, coverPath, series;   // author: the authors joined with ", "
     float seriesNo = 0;                 // position in series, 0 if unknown
     std::vector<std::string> spine;     // zip paths in reading order
     std::vector<double> sizes;          // uncompressed bytes per spine item

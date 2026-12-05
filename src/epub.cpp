@@ -1,4 +1,5 @@
 #include "epub.h"
+#include <algorithm>
 #include <cstring>
 #include <unordered_map>
 #include "xml.h"
@@ -112,7 +113,7 @@ bool Epub::load(const char* path, std::string& err, bool metaOnly) {
             if (t.type == Tok::OPEN) {
                 if (t.name == "metadata") inMeta = true;
                 else if (t.name == "title" && inMeta && title.empty()) inTitle = true;
-                else if (inMeta && t.name == "creator" && author.empty()) fld = &author;
+                else if (inMeta && t.name == "creator" && !t.selfClose) { authors.emplace_back(); fld = &authors.back(); }
                 else if (inMeta && t.name == "publisher" && publisher.empty()) fld = &publisher;
                 else if (inMeta && t.name == "language" && language.empty()) fld = &language;
                 else if (inMeta && t.name == "meta") {
@@ -144,7 +145,11 @@ bool Epub::load(const char* path, std::string& err, bool metaOnly) {
                 if (t.name == "metadata") inMeta = false;
             }
         }
-        title = squash(title); author = squash(author); publisher = squash(publisher); language = squash(language);
+        title = squash(title); publisher = squash(publisher); language = squash(language);
+        for (auto& a : authors) a = squash(a);
+        authors.erase(std::remove_if(authors.begin(), authors.end(), [](const std::string& a) { return a.empty(); }), authors.end());
+        author.clear();
+        for (auto& a : authors) { if (!author.empty()) author += ", "; author += a; }
         series = squash(series);
         if (seriesNo <= 0 && !posText.empty()) seriesNo = (float)atof(posText.c_str());
         if (coverPath.empty() && !coverId.empty() && manifest.count(coverId)) coverPath = manifest[coverId].href;

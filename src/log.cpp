@@ -91,9 +91,10 @@ void write(const char* level, const std::string& msg) {
     if (out) out << ts << " [" << level << "] " << line << "\n";
 }
 
-void warnOnce(const std::string& key, const std::string& msg) {
-    if (!g_once.insert(key).second) return;
+bool warnOnce(const std::string& key, const std::string& msg) {
+    if (!g_once.insert(key).second) return false;
     warn(msg);
+    return true;
 }
 
 void clear() {

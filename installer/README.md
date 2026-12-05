@@ -37,4 +37,4 @@ Uninstall `epubr` from **Settings > Apps > Installed apps > epubr > Uninstall**,
 
 ## User data
 
-epubr stores per-user settings, recent books, reading positions and bookmarks in `%APPDATA%\epubr\state.ini`. The installer does not place user data under Program Files and does not remove it during uninstall. The application maintains a rolling backup at `%APPDATA%\epubr\backups\state-latest.ini`; users can also export or restore backups from Library. The app's Copy to Books / Move to Books actions target `%USERPROFILE%\Books`.
+epubr stores per-user settings, the library (books, categories, tags, series, reading positions) and bookmarks in a SQLite database, `%APPDATA%\epubr\library.db`. The installer does not place user data under Program Files and does not remove it during uninstall. The application writes a daily backup to `%APPDATA%\epubr\backups\library-YYYY-MM-DD.db` (the newest 7 are kept); users can also export or restore backups from Library. An older `state.ini` is imported automatically on first launch. The app's Copy to Books / Move to Books actions target `%USERPROFILE%\Books`.

@@ -11,6 +11,6 @@ void write(const char* level, const std::string& msg);
 inline void info(const std::string& m) { write("INFO ", m); }
 inline void warn(const std::string& m) { write("WARN ", m); }
 inline void error(const std::string& m) { write("ERROR", m); }
-void warnOnce(const std::string& key, const std::string& msg);   // each key is logged once per run
+bool warnOnce(const std::string& key, const std::string& msg);   // each key is logged once per run; true if it was logged now
 void clear();
 }

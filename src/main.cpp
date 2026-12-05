@@ -24,6 +24,8 @@
 #include "font.h"
 #include "icon_data.h"
 #include "layout.h"
+#include "library.h"
+#include "db.h"
 #include "log.h"
 #include "pathutil.h"
 #include "xml.h"
@@ -48,15 +50,6 @@ bool operator==(const Pos& a, const Pos& b) { return a.w == b.w && a.c == b.c; }
 bool operator<(const Pos& a, const Pos& b) { return a.w < b.w || (a.w == b.w && a.c < b.c); }
 struct Range { Pos a, b; };
 
-struct Mark { std::string path; int chap; float frac; std::string label; };
-struct Recent {
-    std::string path, title;
-    int chap; float frac, prog;
-    std::string author{}, cat{}, tags{}, series{};  // tags: comma separated
-    float seriesNo = 0;
-    long long last = 0, added = 0;          // unix time last read / added to library
-    std::string pkey{};                     // cached pu::key(path), for comparing paths
-};
 struct CoverTex { Texture2D t{}; unsigned long long used = 0; };
 struct TextMap { std::string txt; std::vector<uint32_t> woff; std::vector<int> wline; bool valid = false; };
 
@@ -120,7 +113,11 @@ struct App {
     std::unordered_map<std::string, std::pair<int, int>> dims;
     std::unordered_map<std::string, Texture2D> imgTex;
 
-    std::string statePath, shotPath;
+    std::string statePath, shotPath;      // statePath: the library database
+    std::string marksSig, ignSig, setSig; // what was last written to the database
+    bool missScan = false;                // checking whether the library files still exist
+    size_t missCursor = 0;
+    int missLogged = 0;                   // missing files written to the log so far (capped)
     std::vector<Recent> saved;
     std::vector<Mark> marks;
 
@@ -349,23 +346,11 @@ void loadThemes() {
     A.theme = idx >= 0 ? idx : std::clamp(A.theme, 0, (int)THEMES.size() - 1);
 }
 
-std::string hexEncode(const std::string& in) {
-    static const char* h = "0123456789ABCDEF";
-    std::string out;
-    out.reserve(in.size() * 2);
-    for (unsigned char c : in) { out.push_back(h[c >> 4]); out.push_back(h[c & 15]); }
-    return out;
-}
 std::string hexDecode(const std::string& in) {
     auto nib = [](char c) -> int { if (c >= '0' && c <= '9') return c - '0'; if (c >= 'A' && c <= 'F') return c - 'A' + 10; if (c >= 'a' && c <= 'f') return c - 'a' + 10; return -1; };
     if (in.size() % 2) return {};
     std::string out;
     for (size_t i = 0; i < in.size(); i += 2) { int a = nib(in[i]), b = nib(in[i + 1]); if (a < 0 || b < 0) return {}; out.push_back((char)((a << 4) | b)); }
-    return out;
-}
-std::string iniEscape(const std::string& in) {
-    std::string out;
-    for (char c : in) { if (c == '\\') out += "\\\\"; else if (c == '\n') out += "\\n"; else if (c == '\r') out += "\\r"; else out.push_back(c); }
     return out;
 }
 std::string iniUnescape(const std::string& in) {
@@ -432,7 +417,7 @@ bool loadIniState(const std::string& path) {
         std::string sec = "recent." + std::to_string(i), pathv = hexDecode(iniGet(ini, sec, "path"));
         if (!pathv.empty()) {
             Recent r{pathv, iniUnescape(iniGet(ini, sec, "title")), atoi(iniGet(ini, sec, "chapter", "0").c_str()), (float)atof(iniGet(ini, sec, "fraction", "0").c_str()), (float)atof(iniGet(ini, sec, "progress", "0").c_str())};
-            r.author = iniUnescape(iniGet(ini, sec, "author")); r.cat = iniUnescape(iniGet(ini, sec, "category"));
+            { std::string au = iniUnescape(iniGet(ini, sec, "author")); if (!au.empty()) r.authors.push_back(au); } r.cat = iniUnescape(iniGet(ini, sec, "category"));
             r.tags = iniUnescape(iniGet(ini, sec, "tags")); r.series = iniUnescape(iniGet(ini, sec, "series"));
             r.seriesNo = (float)atof(iniGet(ini, sec, "series_index", "0").c_str());
             r.last = atoll(iniGet(ini, sec, "last_read", "0").c_str()); r.added = atoll(iniGet(ini, sec, "added", "0").c_str());
@@ -446,6 +431,64 @@ bool loadIniState(const std::string& path) {
     return true;
 }
 void saveState();
+int pageCount();
+
+// ---- the library database (SQLite): the library lives in memory, changes are written to library.db
+std::string dbPath() { std::string d = configDir(); return d.empty() ? d : d + "/library.db"; }
+
+std::map<std::string, std::string> settingsMap() {
+    std::map<std::string, std::string> m;
+    char b[32];
+    snprintf(b, sizeof b, "%.2f", A.spacing);
+    m["font_size"] = std::to_string(A.fontPt);
+    m["theme_name"] = TH().name;
+    m["book_css"] = A.bookCss ? "1" : "0";
+    m["books_dir"] = A.booksDirSetting;
+    m["books_subfolders"] = A.scanSub ? "1" : "0";
+    m["sans"] = A.fonts.isSans() ? "1" : "0";
+    m["line_spacing"] = b;
+    m["column_width"] = std::to_string(A.colIdx);
+    m["justify"] = A.justify ? "1" : "0";
+    m["smooth_scroll"] = A.smooth ? "1" : "0";
+    m["pin_toolbar"] = A.pinBar ? "1" : "0";
+    m["page_layout"] = std::to_string(A.dualMode);
+    m["home_sort"] = std::to_string(A.sortMode);
+    return m;
+}
+std::string flatten(const std::map<std::string, std::string>& m) { std::string s; for (auto& kv : m) s += kv.first + "=" + kv.second + "\n"; return s; }
+void applySettings(const std::map<std::string, std::string>& m) {
+    auto str = [&](const char* k, const char* d) { auto it = m.find(k); return it == m.end() ? std::string(d) : it->second; };
+    auto num = [&](const char* k, int d) { auto it = m.find(k); return it == m.end() ? d : atoi(it->second.c_str()); };
+    A.fontPt = std::clamp(num("font_size", 20), 10, 48);
+    int ti = themeIndex(str("theme_name", ""));
+    A.theme = ti >= 0 ? ti : 0;
+    A.bookCss = num("book_css", 1) != 0;
+    A.booksDirSetting = str("books_dir", "");
+    A.scanSub = num("books_subfolders", 1) != 0;
+    A.fonts.setSans(num("sans", 0) != 0);
+    A.spacing = std::clamp((float)atof(str("line_spacing", "1.50").c_str()), 1.2f, 2.2f);
+    A.colIdx = std::clamp(num("column_width", 1), 0, 2);
+    A.justify = num("justify", 1) != 0;
+    A.smooth = num("smooth_scroll", 1) != 0;
+    A.pinBar = num("pin_toolbar", 0) != 0;
+    A.dualMode = std::clamp(num("page_layout", 2), 0, 2);
+    A.sortMode = std::clamp(num("home_sort", 0), 0, 4);
+}
+std::string recSig(const Recent& e) {
+    char b[200];
+    snprintf(b, sizeof b, "|%d|%.6f|%.6f|%.4f|%lld|%lld|%d|%d|", e.chap, e.frac, e.prog, e.seriesNo, e.last, e.added, e.totalPages, e.lastPage);
+    std::string s = e.path + "|" + e.title + b + e.cat + "|" + e.tags + "|" + e.series + "|";
+    for (auto& a : e.authors) s += a + "\x1f";
+    return s;
+}
+std::string marksSigOf() {
+    std::string s;
+    char b[64];
+    for (auto& m : A.marks) { snprintf(b, sizeof b, "|%d|%.6f|%d\n", m.chap, m.frac, m.page); s += m.path + b + m.label + "\n"; }
+    return s;
+}
+std::string ignSigOf() { std::string s; for (auto& p : A.ignored) s += p + "\n"; return s; }
+
 // Entries saved in the wrong encoding (Windows ANSI instead of UTF-8, from older versions) are converted, and
 // entries that became duplicates of each other are merged.
 void repairLoadedPaths() {
@@ -463,44 +506,137 @@ void repairLoadedPaths() {
         for (size_t j = i + 1; j < A.saved.size();) {
             if (pu::key(A.saved[i].path) != pu::key(A.saved[j].path)) { ++j; continue; }
             Recent& keep = A.saved[i]; Recent& drop = A.saved[j];
-            if (drop.last > keep.last || (drop.last == keep.last && drop.prog > keep.prog)) { Recent t = drop; drop = keep; keep = t; }
+            if (drop.last > keep.last || (drop.last == keep.last && drop.prog > keep.prog)) { std::swap(drop.path, keep.path); std::swap(drop.chap, keep.chap); std::swap(drop.frac, keep.frac); std::swap(drop.prog, keep.prog); std::swap(drop.last, keep.last); }
             elog::info("Merged a duplicate library entry: " + keep.path);
+            db::removeBook(drop);
             A.saved.erase(A.saved.begin() + j);
         }
 }
+
+std::tm localTm(time_t t) {
+    std::tm r{};
+#ifdef _WIN32
+    localtime_s(&r, &t);
+#else
+    localtime_r(&t, &r);
+#endif
+    return r;
+}
+
+// One automatic backup per day (library-YYYY-MM-DD.db in the backups folder), the newest 7 are kept.
+void autoBackup() {
+    if (!db::isOpen() || A.saved.empty()) return;
+    namespace fs = std::filesystem;
+    std::string dir = configDir() + "/backups";
+    std::error_code ec;
+    fs::create_directories(pu::toPath(dir), ec);
+    char nm[64];
+    std::tm lt = localTm(time(nullptr));
+    strftime(nm, sizeof nm, "library-%Y-%m-%d.db", &lt);
+    std::string dest = dir + "/" + nm, err;
+    if (!pu::exists(dest)) {
+        if (db::exportTo(dest, err)) elog::info("Automatic backup written: " + dest);
+        else elog::warn("Automatic backup failed: " + err);
+    }
+    std::vector<std::string> files;
+    for (fs::directory_iterator it(pu::toPath(dir), ec), end; !ec && it != end; it.increment(ec)) {
+        std::string n = pu::toUtf8(it->path().filename());
+        if (n.compare(0, 8, "library-") == 0 && n.size() > 3 && n.compare(n.size() - 3, 3, ".db") == 0) files.push_back(n);
+    }
+    std::sort(files.begin(), files.end(), std::greater<std::string>());
+    for (size_t i = 7; i < files.size(); ++i) fs::remove(pu::toPath(dir + "/" + files[i]), ec);
+}
+
+std::string newestAutoBackup() {
+    namespace fs = std::filesystem;
+    std::string dir = configDir() + "/backups", best;
+    std::error_code ec;
+    for (fs::directory_iterator it(pu::toPath(dir), ec), end; !ec && it != end; it.increment(ec)) {
+        std::string n = pu::toUtf8(it->path().filename());
+        if (n.compare(0, 8, "library-") == 0 && n.size() > 3 && n.compare(n.size() - 3, 3, ".db") == 0 && n > best && db::isLibraryFile(dir + "/" + n)) best = n;
+    }
+    return best.empty() ? best : dir + "/" + best;
+}
+
+bool openLibraryDb(bool& fresh) {
+    namespace fs = std::filesystem;
+    std::string path = dbPath(), err;
+    fresh = !pu::exists(path);
+    if (db::open(path, err)) return true;
+    elog::error("Could not open the library database: " + err + " | " + path);
+    std::error_code ec;
+    if (!fresh) {  // keep the damaged file for inspection, then try the newest automatic backup
+        char st[48];
+        std::tm lt = localTm(time(nullptr));
+        strftime(st, sizeof st, "%Y%m%d-%H%M%S", &lt);
+        std::string bad = path + ".damaged-" + st;
+        fs::rename(pu::toPath(path), pu::toPath(bad), ec);
+        elog::warn("Moved the damaged database to " + bad);
+        std::string bk = newestAutoBackup();
+        if (!bk.empty()) {
+            fs::copy_file(pu::toPath(bk), pu::toPath(path), fs::copy_options::overwrite_existing, ec);
+            if (!ec && db::open(path, err)) {
+                elog::warn("Restored the library from the automatic backup " + bk);
+                toast("The library file was damaged; restored your latest automatic backup");
+                fresh = false;
+                return true;
+            }
+            elog::error("The automatic backup could not be used either: " + (ec ? ec.message() : err));
+        }
+        toast("The library file was damaged and could not be recovered; starting empty");
+    }
+    fresh = true;
+    if (db::open(path, err)) return true;
+    elog::error("Could not create a new library database: " + err);
+    return false;
+}
+
+void loadFromDb() {
+    db::Loaded L;
+    std::string err;
+    if (!db::loadAll(L, err)) { elog::error("Could not read the library database: " + err); toast("The library could not be read"); return; }
+    A.saved = std::move(L.books);
+    A.marks = std::move(L.marks);
+    A.ignored = std::move(L.ignored);
+    for (auto& e : A.saved) e.sig = recSig(e);          // what the database holds (before any path repair)
+    A.marksSig = marksSigOf();
+    A.ignSig = ignSigOf();
+    if (!L.settings.empty()) { applySettings(L.settings); A.setSig = flatten(settingsMap()); }
+    repairLoadedPaths();
+}
+
 void loadState() {
-    std::string dir = configDir(); if (dir.empty()) return;
-    std::error_code mec; std::filesystem::create_directories(pu::toPath(dir), mec);
-    A.statePath = dir + "/state.ini";
-    if (loadIniState(A.statePath)) { repairLoadedPaths(); return; }
-    std::string legacy = dir + "/state.txt";
-    if (std::ifstream(pu::toPath(A.statePath)).good()) { elog::warn("State file format not recognized; defaults loaded"); toast("State file format not recognized; defaults loaded"); return; }
-    if (std::ifstream(pu::toPath(legacy)).good()) { loadLegacyState(legacy); repairLoadedPaths(); saveState(); }
-}
-std::string serializeState() {
-    std::ostringstream out;
-    out << "; epubr state file - version 2\n; UTF-8 text; paths are hex-encoded; text values use backslash escapes\n";
-    out << "[settings]\n" << "font_size=" << A.fontPt << "\ntheme=" << A.theme << "\ntheme_name=" << iniEscape(TH().name) << "\nbook_css=" << (A.bookCss ? 1 : 0) << "\nbooks_dir=" << hexEncode(A.booksDirSetting) << "\nbooks_subfolders=" << (A.scanSub ? 1 : 0) << "\nsans=" << (A.fonts.isSans() ? 1 : 0)
-        << "\nline_spacing=" << std::fixed << std::setprecision(2) << A.spacing << "\ncolumn_width=" << A.colIdx
-        << "\njustify=" << (A.justify ? 1 : 0) << "\nsmooth_scroll=" << (A.smooth ? 1 : 0)
-        << "\npin_toolbar=" << (A.pinBar ? 1 : 0) << "\npage_layout=" << A.dualMode << "\nhome_sort=" << A.sortMode
-        << "\nignored_count=" << A.ignored.size() << "\nrecent_count=" << A.saved.size() << "\nbookmark_count=" << A.marks.size() << "\n";
-    out << std::setprecision(7);
-    for (size_t i = 0; i < A.saved.size(); ++i) {
-        const auto& e = A.saved[i]; out << "\n[recent." << i << "]\npath=" << hexEncode(e.path) << "\ntitle=" << iniEscape(e.title)
-            << "\nchapter=" << e.chap << "\nfraction=" << e.frac << "\nprogress=" << e.prog
-            << "\nauthor=" << iniEscape(e.author) << "\ncategory=" << iniEscape(e.cat) << "\ntags=" << iniEscape(e.tags)
-            << "\nseries=" << iniEscape(e.series) << "\nseries_index=" << e.seriesNo << "\nlast_read=" << e.last << "\nadded=" << e.added << "\n";
+    std::string dir = configDir();
+    if (dir.empty()) return;
+    std::error_code mec;
+    std::filesystem::create_directories(pu::toPath(dir), mec);
+    A.statePath = dbPath();
+    bool fresh = false;
+    if (!openLibraryDb(fresh)) { A.statePath.clear(); toast("Could not open the library database; changes will not be saved"); return; }
+    loadFromDb();
+    if (fresh) {  // first run with the database: bring over the old state.ini / state.txt
+        std::string ini = dir + "/state.ini", legacy = dir + "/state.txt";
+        bool imported = false;
+        if (pu::exists(ini)) {
+            if (loadIniState(ini)) imported = true;
+            else elog::warn("The old state file is not in a recognised format and was not imported: " + ini);
+        } else if (pu::exists(legacy)) { loadLegacyState(legacy); imported = true; }
+        if (imported) {
+            repairLoadedPaths();
+            A.setSig.clear();
+            saveState();  // writes the whole library into the database
+            std::string from = pu::exists(ini) ? ini : legacy;
+            std::error_code ec;
+            std::filesystem::rename(pu::toPath(from), pu::toPath(from + ".imported"), ec);
+            elog::info("Imported " + std::to_string(A.saved.size()) + " book(s) and " + std::to_string(A.marks.size()) + " bookmark(s) from the old settings file; it was renamed to " + from + ".imported");
+            toast("Your library was moved to the new database (" + std::to_string(A.saved.size()) + " books)");
+        }
     }
-    for (size_t i = 0; i < A.ignored.size(); ++i) out << "\n[ignored." << i << "]\npath=" << hexEncode(A.ignored[i]) << "\n";
-    for (size_t i = 0; i < A.marks.size(); ++i) {
-        const auto& m = A.marks[i]; out << "\n[bookmark." << i << "]\npath=" << hexEncode(m.path) << "\nlabel=" << iniEscape(m.label)
-            << "\nchapter=" << m.chap << "\nfraction=" << m.frac << "\n";
-    }
-    return out.str();
+    autoBackup();
 }
+
 void saveState() {
-    if (A.statePath.empty()) return;
+    if (!db::isOpen()) return;
     if (A.book) {
         float frac = A.lay.height > 0 ? A.scroll / A.lay.height : 0;
         Recent* e = nullptr;
@@ -511,21 +647,29 @@ void saveState() {
             e->added = e->last = (long long)time(nullptr);
         }
         e->title = A.book->title; e->chap = A.chap; e->frac = frac; e->prog = progress();
-        if (!A.book->author.empty()) e->author = A.book->author;
+        e->lastPage = curPage(); e->totalPages = pageCount();
+        if (!A.book->authors.empty()) e->authors = A.book->authors;
     }
-    std::string data = serializeState(), old;
-    { std::ifstream in(pu::toPath(A.statePath), std::ios::binary); if (in) { std::ostringstream ss; ss << in.rdbuf(); old = ss.str(); } }
-    if (old == data) return;
-    if (!old.empty()) {
-        std::string dir = configDir() + "/backups"; { std::error_code dec; std::filesystem::create_directories(pu::toPath(dir), dec); }
-        std::string backup = dir + "/state-latest.ini";
-        std::error_code ec; std::filesystem::copy_file(pu::toPath(A.statePath), pu::toPath(backup), std::filesystem::copy_options::overwrite_existing, ec);
+    db::Tx tx;
+    bool changed = false;
+    for (auto& e : A.saved) {
+        std::string sg = recSig(e);
+        if (e.dbId && sg == e.sig) continue;
+        std::string err;
+        if (db::saveBook(e, err)) { e.sig = sg; changed = true; }
+        else elog::error("Could not save \"" + e.title + "\" to the library: " + err);
     }
-    std::string tmp = A.statePath + ".tmp";
-    { std::ofstream out(pu::toPath(tmp), std::ios::binary | std::ios::trunc); out << data; if (!out) { elog::error("Could not write the state file: " + tmp); return; } }
-    std::error_code ec; std::filesystem::remove(pu::toPath(A.statePath), ec); ec.clear();
-    std::filesystem::rename(pu::toPath(tmp), pu::toPath(A.statePath), ec);
-    if (ec) elog::error("Could not replace the state file: " + ec.message());
+    std::string ms = marksSigOf();
+    if (ms != A.marksSig) {
+        for (auto& m : A.marks) { Recent* r = findRecKey(m.path); m.bookId = r ? r->dbId : 0; }
+        if (db::saveMarks(A.marks)) A.marksSig = ms;
+    }
+    std::string is = ignSigOf();
+    if (is != A.ignSig && db::saveIgnored(A.ignored)) A.ignSig = is;
+    auto sm = settingsMap();
+    std::string ss = flatten(sm);
+    if (ss != A.setSig && db::saveSettings(sm)) A.setSig = ss;
+    if (changed) db::pruneOrphans();
 }
 
 // ---------------------------------------------------------------- images
@@ -738,7 +882,7 @@ bool openBook(const std::string& argPath) {
             e->added = now;
             e->series = A.book->series; e->seriesNo = A.book->seriesNo;
         }
-        if (!A.book->author.empty()) e->author = A.book->author;
+        if (!A.book->authors.empty()) e->authors = A.book->authors;
         e->last = now;
         ch = e->chap; frac = e->frac;
     }
@@ -804,31 +948,60 @@ void putCurrentBookInBooks(bool moveFile) {
     if (openBook(destPath)) { saveState(); toast(moveFile ? "Book moved to your Books folder" : "Book copied to your Books folder"); }
     else toast("Book was copied, but could not be reopened");
 }
+void exportBackupTo(const std::string& dest) {
+    saveState();
+    std::string err;
+    if (db::exportTo(dest, err)) { elog::info("Backup exported to " + dest); toast("Backup exported"); }
+    else { elog::error("Backup export failed: " + err); toast("Backup export failed: " + err); }
+}
 void exportBackup() {
-    saveState(); std::string err, dest = saveBackupFile(err);
+    std::string err, dest = saveBackupFile(err);
     if (dest.empty()) { if (!err.empty()) toast(err); return; }
-    std::error_code ec;
-    std::filesystem::copy_file(pu::toPath(A.statePath), pu::toPath(dest), std::filesystem::copy_options::overwrite_existing, ec);
-    toast(ec ? "Backup export failed: " + ec.message() : "Backup exported");
+    exportBackupTo(dest);
+}
+void restoreBackupFrom(const std::string& src) {
+    bool isDb = db::isLibraryFile(src);
+    bool isIni = false;
+    if (!isDb) { std::ifstream in(pu::toPath(src)); std::string header; std::getline(in, header); isIni = header == "; epubr state file - version 2"; }
+    if (!isDb && !isIni) { toast("This is not a supported epubr backup"); return; }
+    std::string currentPath = A.book ? A.bookPath : std::string();
+    saveState();
+    {  // a safety copy of what is there now
+        std::string dir = configDir() + "/backups", e2;
+        std::error_code mk;
+        std::filesystem::create_directories(pu::toPath(dir), mk);
+        if (!db::exportTo(dir + "/before-restore.db", e2)) elog::warn("Could not write the safety copy before restoring: " + e2);
+    }
+    A.book.reset(); A.css.reset(); A.saved.clear(); A.marks.clear(); A.ignored.clear(); A.covers.clear();
+    A.fontPt = 20; A.theme = 0; A.fonts.setSans(false); A.spacing = 1.5f; A.colIdx = 1; A.booksDirSetting.clear(); A.scanSub = true;
+    A.justify = true; A.smooth = true; A.pinBar = false; A.dualMode = 2;
+    if (isDb) {
+        db::close();
+        std::error_code ec;
+        std::filesystem::copy_file(pu::toPath(src), pu::toPath(A.statePath), std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) { elog::error("Backup restore failed: " + ec.message()); toast("Backup restore failed: " + ec.message()); }
+        std::filesystem::remove(pu::toPath(A.statePath + "-journal"), ec);
+        bool fresh = false;
+        if (!openLibraryDb(fresh)) { toast("Could not open the restored library"); return; }
+        loadFromDb();
+    } else {  // an old state.ini backup: read it and write it into the database
+        db::clearLibrary();
+        A.marksSig.clear(); A.ignSig.clear(); A.setSig.clear();
+        if (!loadIniState(src)) { toast("This is not a supported epubr backup"); return; }
+        repairLoadedPaths();
+        saveState();
+    }
+    elog::info("Library restored from " + src + " (" + std::to_string(A.saved.size()) + " books)");
+    A.missScan = true; A.missCursor = 0;
+    if (!currentPath.empty()) openBook(currentPath);
+    A.dirty = true;
+    saveState();
+    toast("Backup restored");
 }
 void restoreBackup() {
     std::string err, src = pickBackupFile(err);
     if (src.empty()) { if (!err.empty()) toast(err); return; }
-    std::ifstream in(pu::toPath(src)); std::string header; std::getline(in, header);
-    if (header != "; epubr state file - version 2") { toast("This is not a supported epubr backup"); return; }
-    std::string currentPath = A.book ? A.bookPath : std::string();
-    saveState();
-    std::error_code ec;
-    std::filesystem::copy_file(pu::toPath(src), pu::toPath(A.statePath), std::filesystem::copy_options::overwrite_existing, ec);
-    if (ec) { toast("Backup restore failed: " + ec.message()); return; }
-    A.book.reset(); A.saved.clear(); A.marks.clear(); A.ignored.clear();
-    A.fontPt = 20; A.theme = 0; A.fonts.setSans(false); A.spacing = 1.5f; A.colIdx = 1; A.booksDirSetting.clear(); A.scanSub = true;
-    A.justify = true; A.smooth = true; A.pinBar = false; A.dualMode = 2;
-    loadState();
-    if (!currentPath.empty()) openBook(currentPath);
-    else { A.dirty = true; toast("Backup restored"); }
-    saveState();
-    toast("Backup restored");
+    restoreBackupFrom(src);
 }
 
 // ---------------------------------------------------------------- library logic
@@ -941,12 +1114,13 @@ bool matchesFilter(const Recent& e, const std::string& q) {
     if (!f.empty()) {
         if (A.hDim == 0) { int st = statusOf(e); if ((f == "#reading" && st != 1) || (f == "#unread" && st != 0) || (f == "#finished" && st != 2)) return false; }
         else if (A.hDim == 1) { if (f == "#none" ? !e.cat.empty() : lc(e.cat) != lc(f)) return false; }
-        else if (A.hDim == 2) { if (f == "#none" ? !e.tags.empty() : !hasTag(e, f)) return false; }
+        else if (A.hDim == 2) { if (f == "#missing") { if (e.miss != 1) return false; } else if (f == "#none" ? !e.tags.empty() : !hasTag(e, f)) return false; }
         else if (A.hDim == 3) { if (f == "#none" ? !e.series.empty() : !seriesUnder(e.series, f)) return false; }
     }
-    return q.empty() || lc(e.title + "\n" + e.author + "\n" + e.cat + "\n" + e.tags + "\n" + e.series).find(q) != std::string::npos;
+    return q.empty() || lc(e.title + "\n" + authorText(e) + "\n" + e.cat + "\n" + e.tags + "\n" + e.series).find(q) != std::string::npos;
 }
 void fixFilter() {  // a chip whose books are gone falls back to All
+    if (A.hVal == "#missing") { for (auto& e : A.saved) if (e.miss == 1) return; A.hVal.clear(); return; }
     if (A.hVal.empty() || A.hVal[0] == '#') return;
     if (A.hDim == 3) {  // a series path stays while any book is inside it
         for (auto& e : A.saved) if (seriesUnder(e.series, A.hVal)) return;
@@ -966,10 +1140,49 @@ bool libFileExists(Recent& e) {
         if (f != e.path) { elog::info("Converted a library path from the ANSI code page to UTF-8: " + pu::escapeBytes(e.path) + " -> " + f); e.path = f; e.pkey.clear(); markSave(); }
     }
     std::string why;
-    if (pu::exists(e.path, &why)) return true;
-    elog::warnOnce("missing:" + pu::key(e.path), "Library file not found: " + e.path + " | bytes=" + pu::escapeBytes(e.path) +
-                   " | utf8=" + (pu::validUtf8(e.path) ? "valid" : "INVALID") + " | " + why);
+    if (pu::exists(e.path, &why)) { e.miss = 0; return true; }
+    e.miss = 1;
+    if (A.missLogged < 10 && elog::warnOnce("missing:" + pu::key(e.path), "Library file not found: " + e.path + " | bytes=" + pu::escapeBytes(e.path) +
+                   " | utf8=" + (pu::validUtf8(e.path) ? "valid" : "INVALID") + " | " + why)) ++A.missLogged;
     return false;
+}
+
+// The library is checked for missing files a few books per frame (start, window focus, restore), not on every redraw.
+void startMissScan() { A.missScan = true; A.missCursor = 0; }
+void pumpMissScan() {
+    if (!A.missScan) return;
+    bool changed = false;
+    for (int n = 0; n < 60 && A.missCursor < A.saved.size(); ++n, ++A.missCursor) {
+        Recent& e = A.saved[A.missCursor];
+        int8_t before = e.miss;
+        libFileExists(e);
+        if (e.miss != before) changed = true;
+    }
+    if (A.missCursor >= A.saved.size() && A.missScan) {
+        A.missScan = false;
+        int n = 0;
+        for (auto& e : A.saved) if (e.miss == 1) ++n;
+        if (n > 10) elog::warnOnce("missing-total:" + std::to_string(n), std::to_string(n) + " library files were not found (only the first 10 are listed above): moved, renamed, or on a drive that is not connected");
+    }
+    if (changed) A.dirty = true;
+}
+int countMissing() { int n = 0; for (auto& e : A.saved) if (e.miss == 1) ++n; return n; }
+
+// point a missing book at the file's new place
+void locateFile(const std::string& p) {
+    Recent* e = findRec(p);
+    if (!e) return;
+    std::string err, np = pickEpub(err);
+    if (np.empty()) { if (!err.empty()) toast(err); return; }
+    np = absPath(np);
+    Recent* other = findRec(np);
+    if (other && other != e) { toast("That file is already in your library"); return; }
+    elog::info("Located a missing book: " + e->path + " -> " + np);
+    for (auto& m : A.marks) if (samePath(m.path, p)) m.path = np;
+    e->path = np; e->pkey.clear(); e->miss = -1;
+    saveState();
+    toast("File located");
+    A.dirty = true;
 }
 void goHome() {
     if (!A.book) return;
@@ -1025,7 +1238,7 @@ void pumpImport() {  // a few ms per frame so a big folder never freezes the win
         try { okLoad = ep.load(p.c_str(), err, true); } catch (const std::exception& ex) { err = std::string("exception: ") + ex.what(); } catch (...) { err = "unknown exception"; }
         if (!okLoad) { elog::warnOnce("import:" + pu::key(p), "Skipped an unreadable book while importing: " + p + " | " + err + (ep.detail.empty() ? "" : " | " + ep.detail) + " | bytes=" + pu::escapeBytes(p)); continue; }
         Recent r{p, ep.title == "Untitled" ? baseName(p) : ep.title, 0, 0.0f, 0.0f};
-        r.author = ep.author; r.series = ep.series; r.seriesNo = ep.seriesNo; r.added = now;
+        r.authors = ep.authors; r.series = ep.series; r.seriesNo = ep.seriesNo; r.added = now;
         A.saved.push_back(r);
         ++A.importAdded;
     }
@@ -1100,6 +1313,8 @@ void resetLibrary() {
     A.saved.clear();
     A.marks.clear();
     A.ignored.clear();
+    db::clearLibrary();
+    A.marksSig.clear(); A.ignSig.clear();
     A.hsQuery.clear(); A.hVal.clear(); A.hScroll = 0;
     A.menuOn = A.editOn = false; A.focus = 0;
     saveState();
@@ -1108,6 +1323,7 @@ void resetLibrary() {
     A.dirty = true;
 }
 void removeBook(const std::string& p) {
+    if (Recent* r = findRec(p)) db::removeBook(*r);
     if (!isIgnored(p)) A.ignored.push_back(p);  // scans must not bring it back
     A.saved.erase(std::remove_if(A.saved.begin(), A.saved.end(), [&](const Recent& e) { return samePath(e.path, p); }), A.saved.end());
     A.marks.erase(std::remove_if(A.marks.begin(), A.marks.end(), [&](const Mark& m) { return samePath(m.path, p); }), A.marks.end());
@@ -1521,7 +1737,7 @@ void addMark() {
         if (samePath(m.path, A.bookPath) && m.chap == A.chap && std::fabs(m.frac - frac) < 0.02f) { toast("Already bookmarked here"); return; }
     char buf[32];
     snprintf(buf, sizeof buf, "  p.%d", curPage());
-    A.marks.insert(A.marks.begin(), Mark{A.bookPath, A.chap, frac, chapterTitle() + buf});
+    A.marks.insert(A.marks.begin(), Mark{A.bookPath, A.chap, frac, chapterTitle() + buf, curPage()});
     saveState();
     toast("Bookmark saved");
 }
@@ -2392,7 +2608,7 @@ const Texture2D* coverTex(Recent& e) {
     Epub ep;
     std::string err;
     if (ep.load(e.path.c_str(), err, true)) {
-        if (e.author.empty()) e.author = ep.author;       // fill in older library entries
+        if (e.authors.empty()) e.authors = ep.authors;    // fill in older library entries
         if (e.series.empty() && !ep.series.empty() && e.added == 0) { e.series = ep.series; e.seriesNo = ep.seriesNo; }
         std::string d;
         if (!ep.coverPath.empty() && ep.read(ep.coverPath, d) && !d.empty()) {
@@ -2442,9 +2658,9 @@ void drawCover(Recent& e, Rectangle r, bool missing) {
         auto ls = wrapText(e.title, r.width - u * 2.2f, ST_BOLD, px, 5);
         float y = r.y + u * 1.4f, lh = px * 1.35f;
         for (auto& l : ls) { labelC(l, r.x + r.width / 2 + u * 0.2f, y, lh, ST_BOLD, px, WHITE); y += lh; }
-        if (!e.author.empty()) {
+        if (!e.authors.empty()) {
             int ap = std::max(8, (int)(u * 0.8f));
-            labelC(fit(e.author, r.width - u * 2.2f, 0, ap), r.x + r.width / 2 + u * 0.2f, r.y + r.height - u * 2.6f, u * 1.6f, 0, ap, Color{255, 255, 255, 215});
+            labelC(fit(authorText(e), r.width - u * 2.2f, 0, ap), r.x + r.width / 2 + u * 0.2f, r.y + r.height - u * 2.6f, u * 1.6f, 0, ap, Color{255, 255, 255, 215});
         }
     }
     DrawRectangleLinesEx(r, 1, al(t.dim, 90));
@@ -2463,7 +2679,7 @@ void openCard(const std::string& p) { defer([p] { openBook(p); }); }
 void drawCard(Recent& e, Rectangle r, float coverH) {
     const Theme& t = TH();
     float u = A.uiPx;
-    bool missing = !libFileExists(e);
+    bool missing = e.miss < 0 ? !libFileExists(e) : e.miss == 1;
     Rectangle cr{r.x, r.y, r.width, coverH};
     bool hv = inR(r);
     drawCover(e, cr, missing);
@@ -2483,7 +2699,7 @@ void drawCard(Recent& e, Rectangle r, float coverH) {
     for (auto& l : ls) { label(l, r.x, ty, lh, ST_BOLD, A.uiPx, t.fg); ty += lh; }
     if (ls.size() < 2) ty += lh;
     int sp = (int)(u * 0.85f);
-    if (!e.author.empty()) label(fit(e.author, r.width, 0, sp), r.x, ty, lh, 0, sp, t.dim);
+    if (!e.authors.empty()) label(fit(authorText(e), r.width, 0, sp), r.x, ty, lh, 0, sp, t.dim);
     ty += lh;
     std::string extra = seriesText(e);
     if (extra.empty()) extra = e.cat;
@@ -2533,7 +2749,7 @@ bool lessBook(const Recent& x, const Recent& y, bool bySeries) {
     switch (A.sortMode) {
         case 1: if (x.added != y.added) return x.added > y.added; break;
         case 2: return lc(x.title) < lc(y.title);
-        case 3: { std::string a = lc(x.author), b = lc(y.author); if (a != b) return a < b; return lc(x.title) < lc(y.title); }
+        case 3: { std::string a = lc(authorText(x)), b = lc(authorText(y)); if (a != b) return a < b; return lc(x.title) < lc(y.title); }
         case 4: if (x.prog != y.prog) return x.prog > y.prog; break;
         default: if (x.last != y.last) return x.last > y.last; break;
     }
@@ -2629,7 +2845,7 @@ void drawHome() {
             float tx = cr.x + cr.width + u * 1.5f, tw = r.x + r.width - tx - u * 1.2f, ty = r.y + u * 1.2f;
             auto ls = wrapText(e.title, tw, ST_BOLD, (int)(u * 1.45f), 2);
             for (auto& l : ls) { label(l, tx, ty, u * 2.0f, ST_BOLD, (int)(u * 1.45f), t.fg); ty += u * 2.0f; }
-            if (!e.author.empty()) { label(fit(e.author, tw, 0, A.uiPx), tx, ty, u * 1.8f, 0, A.uiPx, t.dim); ty += u * 1.8f; }
+            if (!e.authors.empty()) { label(fit(authorText(e), tw, 0, A.uiPx), tx, ty, u * 1.8f, 0, A.uiPx, t.dim); ty += u * 1.8f; }
             char b[96];
             std::string ago = agoText(e.last);
             snprintf(b, sizeof b, "Chapter %d  \xC2\xB7  %d%% read%s%s", e.chap + 1, (int)(e.prog * 100), ago.empty() ? "" : "  \xC2\xB7  ", ago.c_str());
@@ -2703,8 +2919,10 @@ void drawHome() {
             };
             auto add = [&](const std::string& key, const std::string& text) { chips.push_back({key, text + "  " + std::to_string(count(key))}); };
             add("", "All");
+            bool onlyMissing = A.hDim == 2 && A.hVal == "#missing";  // the Missing view shows just All and Missing
+            if (A.hDim == 2) { int nm = countMissing(); if (nm) chips.push_back({"#missing", "Missing  " + std::to_string(nm)}); }
             if (A.hDim == 0) { add("#reading", "Reading"); add("#unread", "Unread"); add("#finished", "Finished"); }
-            else {
+            else if (!onlyMissing) {
                 for (auto& v : valuesOf(A.hDim)) add(v, v);
                 if (!valuesOf(A.hDim).empty()) add("#none", A.hDim == 1 ? "Uncategorized" : "Untagged");
             }
@@ -2713,6 +2931,15 @@ void drawHome() {
                 label("Nothing here yet. Right-click a book (or press its ... button) and choose Organize.", x0, y, u * 1.8f, 0, (int)(u * 0.88f), t.dim), y += u * 1.8f;
             y += u * 1.0f;
         }
+    }
+
+    if (A.hDim == 2 && A.hVal == "#missing") {
+        section("MISSING FILES   " + std::to_string(countMissing()), x0, y);
+        y += u * 1.9f;
+        label("These books are in your library, but their files are not where they were saved: moved, renamed, or on a drive that is not connected.", x0, y, u * 1.6f, 0, (int)(u * 0.85f), t.dim);
+        y += u * 1.6f;
+        label("Open a book's ... menu and choose Locate file to point it to the new place, or Remove from library.", x0, y, u * 1.6f, 0, (int)(u * 0.85f), t.dim);
+        y += u * 2.4f;
     }
 
     // grid, grouped by category / series when browsing "All" in those views
@@ -2871,7 +3098,9 @@ void drawModal() {
         Recent* e = findRec(A.menuPath);
         if (!e) { closeMenu(); return; }
         struct Item { std::string s; int id; };
-        std::vector<Item> items = {{"Open", 1}, {"Organize...", 2}, {statusOf(*e) == 2 ? "Mark as unread" : "Mark as finished", 3}, {"Remove from library", 4}};
+        std::vector<Item> items = {{"Open", 1}, {"Organize...", 2}, {statusOf(*e) == 2 ? "Mark as unread" : "Mark as finished", 3}};
+        if (e->miss == 1) items.push_back({"Locate file...", 5});
+        items.push_back({"Remove from library", 4});
         float w = u * 16, rowH = u * 2.4f, pad = u * 0.5f, h = items.size() * rowH + pad * 2;
         float x = std::clamp(A.menuPos.x, u, std::max(u, A.W - w - u)), y = std::clamp(A.menuPos.y, u, std::max(u, A.H - h - u));
         Rectangle r{x, y, w, h};
@@ -2895,6 +3124,7 @@ void drawModal() {
             if (statusOf(*e) == 2) { e->prog = 0; e->chap = 0; e->frac = 0; } else e->prog = 1;
             saveState(); closeMenu();
         } else if (pick == 4) { closeMenu(); removeBook(p); }
+        else if (pick == 5) { closeMenu(); defer([p] { locateFile(p); }); }
     }
     if (A.editOn) {
         Recent* e = findRec(A.editPath);
@@ -3418,7 +3648,7 @@ int main(int argc, char** argv) {
     int shotChap = -1, shotTheme = -1, shotDim = -1;
     std::string shotVal;
     bool shotEdit = false, shotMenu = false;
-    std::string importDir;
+    std::string importDir, devRestore, devBackup;
     bool shotBar = false, shotSelect = false, shotDual = false, shotFull = false;
     int shotW = 0, shotH = 0;
     for (int i = 1; i < argc; ++i) {
@@ -3436,6 +3666,8 @@ int main(int argc, char** argv) {
         else if (a == "--val" && i + 1 < argc) shotVal = argv[++i];
         else if (a == "--edit") shotEdit = true;
         else if (a == "--import" && i + 1 < argc) importDir = argv[++i];
+        else if (a == "--restore" && i + 1 < argc) devRestore = argv[++i];
+        else if (a == "--backup" && i + 1 < argc) devBackup = argv[++i];
         else if (a == "--menu") shotMenu = true;
         else if (a == "--w" && i + 1 < argc) shotW = atoi(argv[++i]);
         else if (a == "--h" && i + 1 < argc) shotH = atoi(argv[++i]);
@@ -3475,6 +3707,7 @@ int main(int argc, char** argv) {
 #endif
                " | library: " + std::to_string(A.saved.size()) + " book(s) | Books folder: " + booksDirectory() +
                (A.scanSub ? " (with subfolders)" : " (no subfolders)"));
+    startMissScan();
     autoScan();
     if (!A.shotPath.empty()) while (!A.importQ.empty()) pumpImport();
     if (shotTheme >= 0) A.theme = shotTheme;
@@ -3485,6 +3718,8 @@ int main(int argc, char** argv) {
     if (!A.shotPath.empty()) A.coverBudget = 1e9;
     metrics();
     if (!file.empty()) openBook(file);
+    if (!devBackup.empty()) exportBackupTo(devBackup);
+    if (!devRestore.empty()) restoreBackupFrom(devRestore);
     if (!importDir.empty()) { addFolder(importDir); while (!A.importQ.empty()) pumpImport(); }
     bool shot = !A.shotPath.empty();
     if (shot && !A.book && !A.saved.empty()) {
@@ -3555,9 +3790,10 @@ int main(int argc, char** argv) {
         if (typed) runFind(true);
         if (!shot) onMouse(now);
         if (!A.book) pumpImport();
+        pumpMissScan();
         {  // new files in the Books folder: look again when the window comes back into focus
             bool f = IsWindowFocused();
-            if (f && !hadFocus) { loadThemes(); A.dirty = true; if (!A.book) autoScan(); }  // pick up edited theme files and new books
+            if (f && !hadFocus) { loadThemes(); A.dirty = true; startMissScan(); if (!A.book) autoScan(); }  // pick up edited theme files and new books
             hadFocus = f;
         }
 

@@ -46,8 +46,8 @@ std::string pickFolder(std::string& err) {
     out.pop_back();
     return out;
 }
-std::string pickBackupFile(std::string& err) { return pickWindowsFile(false, L"epubr backup (*.ini)\0*.ini\0All files\0*.*\0", L"Restore epubr backup", L"ini", err); }
-std::string saveBackupFile(std::string& err) { return pickWindowsFile(true, L"epubr backup (*.ini)\0*.ini\0All files\0*.*\0", L"Export epubr backup", L"ini", err); }
+std::string pickBackupFile(std::string& err) { return pickWindowsFile(false, L"epubr library (*.db)\0*.db\0Old epubr backup (*.ini)\0*.ini\0All files\0*.*\0", L"Restore epubr backup", L"db", err); }
+std::string saveBackupFile(std::string& err) { return pickWindowsFile(true, L"epubr library (*.db)\0*.db\0All files\0*.*\0", L"Export epubr backup", L"db", err); }
 bool confirmMoveBook() { return MessageBoxW(nullptr, L"Move this EPUB into your Books folder? The original file will be removed after the copy succeeds.", L"Move EPUB", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES; }
 bool openUrl(const std::string& url, std::string& err) {
     int n = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, nullptr, 0);
@@ -90,16 +90,16 @@ std::string pickFolder(std::string& err) {
 }
 std::string pickBackupFile(std::string& err) {
     if (system("command -v zenity >/dev/null 2>&1") == 0)
-        return run("zenity --file-selection --title='Restore epubr backup' --file-filter='epubr backup | *.ini' 2>/dev/null");
+        return run("zenity --file-selection --title='Restore epubr backup' --file-filter='epubr library | *.db *.ini' 2>/dev/null");
     if (system("command -v kdialog >/dev/null 2>&1") == 0)
-        return run("kdialog --getopenfilename . '*.ini' 2>/dev/null");
+        return run("kdialog --getopenfilename . '*.db *.ini' 2>/dev/null");
     err = "Install zenity or kdialog to select a backup file"; return "";
 }
 std::string saveBackupFile(std::string& err) {
     if (system("command -v zenity >/dev/null 2>&1") == 0)
-        return run("zenity --file-selection --save --confirm-overwrite --title='Export epubr backup' --filename='epubr-backup.ini' 2>/dev/null");
+        return run("zenity --file-selection --save --confirm-overwrite --title='Export epubr backup' --filename='epubr-library-backup.db' 2>/dev/null");
     if (system("command -v kdialog >/dev/null 2>&1") == 0)
-        return run("kdialog --getsavefilename epubr-backup.ini '*.ini' 2>/dev/null");
+        return run("kdialog --getsavefilename epubr-library-backup.db '*.db' 2>/dev/null");
     err = "Install zenity or kdialog to save a backup file"; return "";
 }
 bool openUrl(const std::string& url, std::string& err) {
