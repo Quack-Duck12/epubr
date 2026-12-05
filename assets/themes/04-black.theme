@@ -1,0 +1,10 @@
+# epubr theme. Edit the colours, or copy this file to make your own, then press Reload in Settings.
+# Colours are #RRGGBB (also #RGB or r,g,b). Only background and text are required.
+# dim = secondary text and borders, accent = links, buttons and highlights, panel = bars and menus.
+# Themes are listed in file name order. Delete a file to remove its theme.
+name = Black
+background = #000000
+text = #BEBEBE
+dim = #6E6E6E
+accent = #E6A03C
+panel = #161616
