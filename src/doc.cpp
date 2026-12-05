@@ -58,6 +58,239 @@ std::vector<std::string> splitValue(const std::string& v) {  // split on spaces 
     return out;
 }
 
+// ------------------------------------------------------------------ @font-face and font-family
+std::string collapseSpaces(const std::string& in) {
+    std::string o;
+    bool sp = false;
+    for (char c : in) {
+        if (isspace((unsigned char)c)) { sp = !o.empty(); continue; }
+        if (sp) { o += ' '; sp = false; }
+        o += c;
+    }
+    return o;
+}
+// A family name as the registry and the lookups both see it: unescaped spaces, single spaces, ASCII lower case.
+std::string normalizeFamily(const std::string& in) {
+    std::string t;
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] == '\\' && i + 1 < in.size()) { t += in[++i]; continue; }
+        t += in[i];
+    }
+    return lower(collapseSpaces(t));
+}
+bool isGenericFamily(const std::string& n) {
+    static const char* G[] = {"serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-serif", "ui-sans-serif",
+                              "ui-monospace", "ui-rounded", "emoji", "math", "fangsong", nullptr};
+    for (int i = 0; G[i]; ++i) if (n == G[i]) return true;
+    return false;
+}
+// Walks a font-family list ("Name", Other, serif) and returns the first family the book embeds and the reader could
+// load. A generic family ends the walk: the reader's own serif/sans is the answer then. 0 = the reader's own font.
+uint16_t resolveFamilyList(DocEnv& env, const std::string& list) {
+    if (!env.fontFamily) return 0;
+    size_t i = 0;
+    while (i < list.size()) {
+        std::string name;
+        bool quoted = false;
+        char q = 0;
+        size_t j = i;
+        for (; j < list.size(); ++j) {
+            char c = list[j];
+            if (q) { if (c == q) q = 0; else name += c; continue; }
+            if (c == '"' || c == '\'') { q = c; quoted = true; continue; }
+            if (c == ',') break;
+            name += c;
+        }
+        i = j + 1;
+        name = normalizeFamily(name);
+        if (name.empty()) continue;
+        if (!quoted && isGenericFamily(name)) return 0;
+        int id = env.fontFamily(name);
+        if (id > 0 && id < 65536) return (uint16_t)id;
+    }
+    return 0;
+}
+
+std::string stripCssComments(const std::string& css) {
+    std::string o;
+    o.reserve(css.size());
+    char q = 0;
+    for (size_t i = 0; i < css.size();) {
+        char c = css[i];
+        if (q) {
+            o += c;
+            if (c == '\\' && i + 1 < css.size()) o += css[++i];
+            else if (c == q) q = 0;
+            ++i;
+            continue;
+        }
+        if (c == '"' || c == '\'') { q = c; o += c; ++i; continue; }
+        if (c == '/' && i + 1 < css.size() && css[i + 1] == '*') {
+            size_t e = css.find("*/", i + 2);
+            i = e == std::string::npos ? css.size() : e + 2;
+            o += ' ';
+            continue;
+        }
+        o += c;
+        ++i;
+    }
+    return o;
+}
+// split on a separator that is outside quotes and parentheses
+std::vector<std::string> splitTop(const std::string& v, char sep) {
+    std::vector<std::string> out;
+    std::string cur;
+    int depth = 0;
+    char q = 0;
+    for (size_t i = 0; i < v.size(); ++i) {
+        char c = v[i];
+        if (q) { cur += c; if (c == '\\' && i + 1 < v.size()) cur += v[++i]; else if (c == q) q = 0; continue; }
+        if (c == '"' || c == '\'') { q = c; cur += c; continue; }
+        if (c == '(') ++depth;
+        else if (c == ')') depth = std::max(0, depth - 1);
+        if (c == sep && depth == 0) { out.push_back(cur); cur.clear(); }
+        else cur += c;
+    }
+    if (!cur.empty() || !out.empty()) out.push_back(cur);
+    return out;
+}
+std::string unquote(const std::string& in) {
+    std::string t = trim(in);
+    if (t.size() >= 2 && (t[0] == '"' || t[0] == '\'') && t.back() == t[0]) return t.substr(1, t.size() - 2);
+    return t;
+}
+std::string base64Decode(const std::string& in) {
+    static signed char T[256];
+    static bool init = false;
+    if (!init) {
+        for (int i = 0; i < 256; ++i) T[i] = -1;
+        const char* A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for (int i = 0; i < 64; ++i) T[(unsigned char)A[i]] = (signed char)i;
+        T['-'] = 62; T['_'] = 63;  // url-safe variant
+        init = true;
+    }
+    std::string o;
+    o.reserve(in.size() / 4 * 3);
+    uint32_t acc = 0;
+    int bits = 0;
+    for (unsigned char c : in) {
+        if (c == '=') break;
+        if (T[c] < 0) continue;  // whitespace, line breaks
+        acc = (acc << 6) | (uint32_t)T[c];
+        bits += 6;
+        if (bits >= 8) { bits -= 8; o += (char)((acc >> bits) & 0xFF); }
+    }
+    return o;
+}
+std::string percentDecode(const std::string& in) {
+    std::string o;
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] == '%' && i + 2 < in.size() + 0 && isxdigit((unsigned char)in[i + 1]) && isxdigit((unsigned char)in[i + 2])) {
+            o += (char)strtol(in.substr(i + 1, 2).c_str(), nullptr, 16);
+            i += 2;
+        } else o += in[i];
+    }
+    return o;
+}
+
+// one entry of a src descriptor: url("...") [format("...")]; local(...) and remote URLs give false
+bool parseFontSrc(const std::string& ent, const std::string& dir, FontSrc& out) {
+    std::string low = lower(ent);
+    size_t u = low.find("url(");
+    if (u == std::string::npos) return false;
+    size_t p = u + 4;
+    while (p < ent.size() && isspace((unsigned char)ent[p])) ++p;
+    std::string url;
+    size_t after;
+    if (p < ent.size() && (ent[p] == '"' || ent[p] == '\'')) {
+        char q = ent[p++];
+        while (p < ent.size() && ent[p] != q) { if (ent[p] == '\\' && p + 1 < ent.size()) ++p; url += ent[p++]; }
+        after = ent.find(')', p);
+    } else {
+        size_t e = ent.find(')', p);
+        if (e == std::string::npos) return false;
+        url = trim(ent.substr(p, e - p));
+        after = e;
+    }
+    if (after == std::string::npos) after = ent.size();
+    size_t f = low.find("format(", after);
+    if (f != std::string::npos) {
+        size_t e = ent.find(')', f);
+        out.format = lower(unquote(splitTop(ent.substr(f + 7, e == std::string::npos ? std::string::npos : e - f - 7), ',')[0]));
+    }
+    url = trim(url);
+    if (url.empty()) return false;
+    std::string lu = lower(url);
+    if (lu.compare(0, 5, "data:") == 0) {
+        size_t comma = url.find(',');
+        if (comma == std::string::npos || url.size() > 96u * 1024 * 1024) return false;
+        std::string payload = url.substr(comma + 1);
+        out.bytes = lu.substr(0, comma).find(";base64") != std::string::npos ? base64Decode(payload) : percentDecode(payload);
+        out.isData = true;
+        return !out.bytes.empty();
+    }
+    if (url.find("://") != std::string::npos || url.compare(0, 2, "//") == 0) return false;  // web fonts are not fetched
+    out.path = resolvePath(dir, url);
+    return !out.path.empty();
+}
+
+// Finds the @font-face rules of one stylesheet file (dir: where the file lives, for its relative url()s).
+// lexbor skips at-rules it does not model, so the rules are read from the text here.
+void scanFontFaces(const std::string& cssRaw, const std::string& dir, std::vector<FontFaceDecl>& out) {
+    std::string css = stripCssComments(cssRaw);
+    std::string low = lower(css);
+    size_t i = 0;
+    while ((i = low.find("@font-face", i)) != std::string::npos) {
+        size_t ob = css.find('{', i);
+        if (ob == std::string::npos) break;
+        size_t cb = ob + 1;
+        int depth = 0;
+        char q = 0;
+        for (; cb < css.size(); ++cb) {
+            char c = css[cb];
+            if (q) { if (c == '\\') ++cb; else if (c == q) q = 0; continue; }
+            if (c == '"' || c == '\'') q = c;
+            else if (c == '(') ++depth;
+            else if (c == ')') depth = std::max(0, depth - 1);
+            else if (c == '}' && depth == 0) break;
+        }
+        std::string body = css.substr(ob + 1, std::min(cb, css.size()) - ob - 1);
+        i = std::min(cb, css.size()) + 1;
+
+        FontFaceDecl d;
+        bool haveWeight = false;
+        for (const std::string& decl : splitTop(body, ';')) {
+            size_t colon = decl.find(':');
+            if (colon == std::string::npos) continue;
+            std::string name = lower(trim(decl.substr(0, colon))), val = trim(decl.substr(colon + 1));
+            if (name == "font-family") {
+                auto items = splitTop(val, ',');
+                if (!items.empty()) d.family = normalizeFamily(unquote(items[0]));
+            } else if (name == "src") {
+                for (const std::string& ent : splitTop(val, ',')) {
+                    FontSrc fs;
+                    if (parseFontSrc(ent, dir, fs)) d.src.push_back(std::move(fs));
+                }
+            } else if (name == "font-weight") {
+                int w[2], n = 0;
+                for (const std::string& tk : splitValue(lower(val))) {
+                    if (n >= 2) break;
+                    if (tk == "normal") w[n++] = 400;
+                    else if (tk == "bold" || tk == "bolder") w[n++] = 700;
+                    else if (tk == "lighter") w[n++] = 300;
+                    else if (isdigit((unsigned char)tk[0])) w[n++] = std::clamp(atoi(tk.c_str()), 1, 1000);
+                }
+                if (n) { d.wlo = std::min(w[0], w[n - 1]); d.whi = std::max(w[0], w[n - 1]); haveWeight = true; }
+            } else if (name == "font-style") {
+                std::string v = lower(val);
+                d.italic = v.find("italic") != std::string::npos || v.find("oblique") != std::string::npos;
+            }
+        }
+        (void)haveWeight;
+        if (!d.family.empty() && !d.src.empty()) out.push_back(std::move(d));
+    }
+}
+
 // ------------------------------------------------------------------ CSS values
 // Em: relative to the element's font size; Abs: already in body ems (px / 16, pt / 12 ...); Pct: percent.
 struct Len {
@@ -92,14 +325,14 @@ Len parseLen(const std::string& in) {
 
 // ------------------------------------------------------------------ properties we understand
 enum Prop {
-    P_NONE, P_DISPLAY, P_FONT_SIZE, P_FONT_WEIGHT, P_FONT_STYLE, P_FONT_VARIANT, P_FONT, P_TEXT_ALIGN, P_TEXT_INDENT,
+    P_NONE, P_DISPLAY, P_FONT_SIZE, P_FONT_FAMILY, P_FONT_WEIGHT, P_FONT_STYLE, P_FONT_VARIANT, P_FONT, P_TEXT_ALIGN, P_TEXT_INDENT,
     P_TEXT_TRANSFORM, P_TEXT_DECO, P_VALIGN, P_WHITE_SPACE, P_MARGIN, P_MARGIN_T, P_MARGIN_R, P_MARGIN_B, P_MARGIN_L,
     P_PADDING, P_PADDING_T, P_PADDING_R, P_PADDING_B, P_PADDING_L, P_WIDTH, P_PB_BEFORE, P_LIST_STYLE, P_LIST_TYPE, P_VISIBILITY
 };
 
 int propId(const std::string& n) {
     static const std::unordered_map<std::string, int> M = {
-        {"display", P_DISPLAY}, {"font-size", P_FONT_SIZE}, {"font-weight", P_FONT_WEIGHT}, {"font-style", P_FONT_STYLE},
+        {"display", P_DISPLAY}, {"font-size", P_FONT_SIZE}, {"font-family", P_FONT_FAMILY}, {"font-weight", P_FONT_WEIGHT}, {"font-style", P_FONT_STYLE},
         {"font-variant", P_FONT_VARIANT}, {"font-variant-caps", P_FONT_VARIANT}, {"font", P_FONT}, {"text-align", P_TEXT_ALIGN},
         {"text-indent", P_TEXT_INDENT}, {"text-transform", P_TEXT_TRANSFORM}, {"text-decoration", P_TEXT_DECO},
         {"text-decoration-line", P_TEXT_DECO}, {"vertical-align", P_VALIGN}, {"white-space", P_WHITE_SPACE},
@@ -159,6 +392,7 @@ struct Rule {
 struct Sheet {
     lxb_css_stylesheet_t* sst = nullptr;
     std::vector<Rule> rules;
+    std::vector<FontFaceDecl> fonts;  // @font-face rules of this sheet and of what it @imports
     ~Sheet() { if (sst) lxb_css_stylesheet_destroy(sst, true); }
 };
 
@@ -257,7 +491,8 @@ std::shared_ptr<Sheet> parseSheet(CssCache& cache, const std::string& text) {
 }
 
 // Inline @import rules so that imported sheets keep their place in the cascade.
-std::string expandImports(const std::string& css, const std::string& dir, DocEnv& env, int depth) {
+std::string expandImports(const std::string& css, const std::string& dir, DocEnv& env, int depth, std::vector<FontFaceDecl>& ff) {
+    scanFontFaces(css, dir, ff);  // each file's rules resolve their url()s against that file's own folder
     std::string out;
     size_t i = 0;
     while (i < css.size()) {
@@ -279,7 +514,7 @@ std::string expandImports(const std::string& css, const std::string& dir, DocEnv
             std::string path = resolvePath(dir, href), data;
             if (env.read && env.read(path, data)) {
                 size_t sl = path.rfind('/');
-                out += expandImports(data, sl == std::string::npos ? "" : path.substr(0, sl), env, depth + 1);
+                out += expandImports(data, sl == std::string::npos ? "" : path.substr(0, sl), env, depth + 1, ff);
                 out += '\n';
             }
         }
@@ -296,7 +531,10 @@ std::shared_ptr<Sheet> loadSheetFile(CssCache& cache, const std::string& path, D
     if (env.read && env.read(path, data)) {
         if (data.size() >= 3 && (unsigned char)data[0] == 0xEF && (unsigned char)data[1] == 0xBB && (unsigned char)data[2] == 0xBF) data.erase(0, 3);
         size_t sl = path.rfind('/');
-        sh = parseSheet(cache, expandImports(data, sl == std::string::npos ? "" : path.substr(0, sl), env, 0));
+        std::vector<FontFaceDecl> ff;
+        std::string css = expandImports(data, sl == std::string::npos ? "" : path.substr(0, sl), env, 0, ff);
+        sh = parseSheet(cache, css);
+        sh->fonts = std::move(ff);
     } else {
         elog::warnOnce("css-missing:" + path, "Stylesheet not found in the book: " + path);
         sh = std::make_shared<Sheet>();
@@ -368,6 +606,7 @@ struct Style {
     uint8_t st = 0;       // ST_BOLD | ST_ITALIC | ST_SC | ST_UNDER | ST_STRIKE | ST_SUP | ST_SUB
     uint8_t align = 0;    // 0 reader default, 1 left, 2 center, 3 right, 4 justify
     uint8_t tt = 0;       // text-transform: 1 upper, 2 lower, 3 capitalize
+    uint16_t fam = 0;     // embedded font family (font-family), 0 = the reader's own
     bool pre = false, listNone = false;
     float indEm = 0, indFrac = 0;                    // text-indent, computed
     float insL = 0, insR = 0, insLF = 0, insRF = 0;  // insets accumulated from the ancestors
@@ -417,7 +656,7 @@ void applyBox(Len* four, const std::string& v) {  // margin / padding shorthand 
     four[0] = a; four[1] = b; four[2] = c; four[3] = d;
 }
 
-void applyDecl(Style& s, float parentScale, const Decl& d) {
+void applyDecl(Style& s, float parentScale, const Decl& d, DocEnv& env) {
     const std::string& v = d.val;
     if (v == "inherit" || v == "initial" || v == "unset" || v == "revert") return;
     switch (d.prop) {
@@ -434,6 +673,7 @@ void applyDecl(Style& s, float parentScale, const Decl& d) {
             break;
         }
         case P_FONT_SIZE: applyFontSize(s, parentScale, v); break;
+        case P_FONT_FAMILY: s.fam = resolveFamilyList(env, v); break;
         case P_FONT_WEIGHT: {
             if (v == "bold" || v == "bolder") s.st |= ST_BOLD;
             else if (v == "normal" || v == "lighter") s.st &= (uint8_t)~ST_BOLD;
@@ -452,7 +692,10 @@ void applyDecl(Style& s, float parentScale, const Decl& d) {
             Style t = s;
             t.st &= (uint8_t)~(ST_BOLD | ST_ITALIC | ST_SC);
             bool gotSize = false;
-            for (std::string tk : splitValue(v)) {
+            std::vector<std::string> toks = splitValue(v);
+            size_t famFrom = 0;
+            for (size_t ti = 0; ti < toks.size(); ++ti) {
+                std::string tk = toks[ti];
                 size_t sl = tk.find('/');
                 if (sl != std::string::npos && sl > 0) tk = tk.substr(0, sl);
                 if (tk.empty()) continue;
@@ -461,9 +704,14 @@ void applyDecl(Style& s, float parentScale, const Decl& d) {
                 else if (tk == "small-caps") t.st |= ST_SC;
                 else if (tk == "normal") continue;
                 else if (isdigit((unsigned char)tk[0]) && tk.find_first_not_of("0123456789") == std::string::npos) { if (atoi(tk.c_str()) >= 600) t.st |= ST_BOLD; }
-                else if (applyFontSize(t, parentScale, tk)) { gotSize = true; break; }
+                else if (applyFontSize(t, parentScale, tk)) { gotSize = true; famFrom = ti + 1; break; }
             }
-            if (gotSize) s = t;
+            if (gotSize) {
+                std::string fl;  // what follows the size is the family list
+                for (size_t k = famFrom; k < toks.size(); ++k) { if (k > famFrom) fl += ' '; fl += toks[k]; }
+                if (!fl.empty()) t.fam = resolveFamilyList(env, fl);
+                s = t;
+            }
             break;
         }
         case P_TEXT_ALIGN:
@@ -716,9 +964,9 @@ struct Walker {
 
     void addText(const std::string& t, const Style& s) {
         uint8_t st = s.st;
-        if (cur.runs.empty() || cur.runs.back().st != st || cur.runs.back().link != link || cur.runs.back().scale != s.scale) {
+        if (cur.runs.empty() || cur.runs.back().st != st || cur.runs.back().link != link || cur.runs.back().scale != s.scale || cur.runs.back().fam != s.fam) {
             Run r;
-            r.st = st; r.link = link; r.scale = s.scale;
+            r.st = st; r.link = link; r.scale = s.scale; r.fam = s.fam;
             cur.runs.push_back(std::move(r));
         }
         cur.runs.back().text += t;
@@ -795,7 +1043,7 @@ struct Walker {
 
         // ---- style: inherit, reader defaults, book CSS, inline
         Style s;
-        s.scale = parent.scale; s.st = parent.st; s.align = parent.align; s.tt = parent.tt; s.pre = parent.pre;
+        s.scale = parent.scale; s.st = parent.st; s.align = parent.align; s.tt = parent.tt; s.pre = parent.pre; s.fam = parent.fam;
         s.listNone = parent.listNone; s.indEm = parent.indEm; s.indFrac = parent.indFrac;
         s.insL = parent.insL + parent.ownL; s.insR = parent.insR + parent.ownR;
         s.insLF = parent.insLF + parent.ownLF; s.insRF = parent.insRF + parent.ownRF;
@@ -818,7 +1066,7 @@ struct Walker {
                     if (a.spec != b.spec) return a.spec < b.spec;
                     return a.ord < b.ord;
                 });
-            for (const Ap& a : ap) applyDecl(s, parent.scale, *a.d);
+            for (const Ap& a : ap) applyDecl(s, parent.scale, *a.d, env);
         }
         finalizeStyle(s);
         if (s.disp == D_NONE && !svg) return false;
@@ -954,10 +1202,16 @@ void parseChapter(const std::string& html, const std::string& dir, Chapter& out,
                 if (href.find("://") != std::string::npos) continue;
                 sheets.push_back(loadSheetFile(*env.css, resolvePath(dir, href), env));
             } else {
-                sheets.push_back(parseSheet(*env.css, expandImports(nodeText(n), dir, env, 0)));
+                std::vector<FontFaceDecl> ff;
+                std::string css = expandImports(nodeText(n), dir, env, 0, ff);
+                sheets.push_back(parseSheet(*env.css, css));
+                sheets.back()->fonts = std::move(ff);
             }
         }
     }
+
+    // embedded fonts: hand every @font-face rule of the chapter's stylesheets to the reader before styles are resolved
+    if (env.fontFace) for (auto& sh : sheets) for (const FontFaceDecl& f : sh->fonts) env.fontFace(f);
 
     // match every rule against the document (lexbor's selector engine)
     std::vector<std::vector<Hit>> hits(count);

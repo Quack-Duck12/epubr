@@ -30,6 +30,7 @@
 
     <Feature Id="Main" Title="epubr" Level="1">
       <ComponentGroupRef Id="ApplicationFiles" />
+      <ComponentGroupRef Id="BundledThemes" />
       <ComponentGroupRef Id="Shortcuts" />
       <ComponentGroupRef Id="FileAssociation" />
     </Feature>
@@ -38,7 +39,9 @@
   <Fragment>
     <WixVariable Id="WixUILicenseRtf" Value="installer\License.rtf" />
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="epubr" />
+      <Directory Id="INSTALLFOLDER" Name="epubr">
+        <Directory Id="THEMESFOLDER" Name="themes" />
+      </Directory>
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
@@ -69,6 +72,57 @@
   </Fragment>
 
   <Fragment>
+    <ComponentGroup Id="BundledThemes" Directory="THEMESFOLDER">
+      <Component Id="Theme01" Guid="*">
+        <File Source="dist\epubr\themes\01-paper.theme" KeyPath="yes" />
+      </Component>
+      <Component Id="Theme02" Guid="*">
+        <File Source="dist\epubr\themes\02-sepia.theme" KeyPath="yes" />
+      </Component>
+      <Component Id="Theme03" Guid="*">
+        <File Source="dist\epubr\themes\03-night.theme" KeyPath="yes" />
+      </Component>
+      <Component Id="Theme04" Guid="*">
+        <File Source="dist\epubr\themes\04-black.theme" KeyPath="yes" />
+      </Component>
+      <Component Id="Theme05" Guid="*">
+        <File Source="dist\epubr\themes\05-dracula.theme" KeyPath="yes" />
+      </Component>
+      <Component Id="Theme06" Guid="*">
+        <File Source="dist\epubr\themes\06-nord.theme" KeyPath="yes" />
+      </Component>
+      <Component Id="Theme07" Guid="*">
+        <File Source="dist\epubr\themes\07-catppuccin-mocha.theme" KeyPath="yes" />
+      </Component>
+      <Component Id="Theme08" Guid="*">
+        <File Source="dist\epubr\themes\08-tokyo-night.theme" KeyPath="yes" />
+      </Component>
+      <Component Id="Theme09" Guid="*">
+        <File Source="dist\epubr\themes\09-gruvbox-dark.theme" KeyPath="yes" />
+      </Component>
+      <Component Id="Theme10" Guid="*">
+        <File Source="dist\epubr\themes\10-solarized-dark.theme" KeyPath="yes" />
+      </Component>
+      <Component Id="Theme11" Guid="*">
+        <File Source="dist\epubr\themes\11-one-dark.theme" KeyPath="yes" />
+      </Component>
+      <Component Id="Theme12" Guid="*">
+        <File Source="dist\epubr\themes\12-monokai.theme" KeyPath="yes" />
+      </Component>
+      <Component Id="Theme13" Guid="*">
+        <File Source="dist\epubr\themes\13-github-dark.theme" KeyPath="yes" />
+      </Component>
+      <Component Id="Theme14" Guid="*">
+        <File Source="dist\epubr\themes\14-everforest-dark.theme" KeyPath="yes" />
+      </Component>
+      <Component Id="Theme15" Guid="*">
+        <File Source="dist\epubr\themes\15-rose-pine.theme" KeyPath="yes" />
+      </Component>
+      <Component Id="Theme16" Guid="*">
+        <File Source="dist\epubr\themes\16-ayu-dark.theme" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
     <ComponentGroup Id="Shortcuts" Directory="INSTALLFOLDER">
       <Component Id="StartMenuShortcut" Guid="*">
         <Shortcut Id="StartMenuLink"

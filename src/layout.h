@@ -6,7 +6,7 @@
 #include "doc.h"
 #include "font.h"
 
-struct Word { float x; uint32_t off; uint16_t len; uint8_t style; uint16_t px; int32_t link = -1; };  // link: index into Chapter::links
+struct Word { float x; uint32_t off; uint16_t len; uint8_t style; uint16_t px; int32_t link = -1; uint16_t fam = 0; };  // link: index into Chapter::links; fam: book font family (0 = the reader's own)
 
 struct Line {
     float y, h, base;       // top, height, baseline (document space)

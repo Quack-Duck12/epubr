@@ -16,6 +16,7 @@ struct Run {
     uint8_t st = 0;
     int link = -1;       // index into Chapter::links, -1 none
     float scale = 1.0f;  // font size relative to the reader's body size
+    uint16_t fam = 0;    // book font family (an embedded @font-face font), 0 = the reader's own serif/sans
 };
 
 struct Block {
@@ -45,10 +46,31 @@ struct CssCacheDeleter { void operator()(CssCache*) const; };
 using CssCachePtr = std::unique_ptr<CssCache, CssCacheDeleter>;
 CssCachePtr makeCssCache();
 
+// One source of an @font-face rule: a file inside the book (path is already resolved against the stylesheet) or a
+// base64 data: URL (bytes holds the decoded font). format is the lower-case format() hint, "" if none.
+struct FontSrc {
+    std::string path, format;
+    std::string bytes;
+    bool isData = false;
+};
+// One @font-face rule. family is lower-case; weights are CSS numbers (a range for variable fonts); sources are in
+// the order the stylesheet lists them.
+struct FontFaceDecl {
+    std::string family;
+    int wlo = 400, whi = 400;
+    bool italic = false;
+    std::vector<FontSrc> src;
+};
+
 struct DocEnv {
     std::function<bool(const std::string& path, std::string& out)> read;  // read a file from the book
     CssCache* css = nullptr;
     bool useBookCss = true;   // false: ignore the book's stylesheets (reader defaults only)
+    // Embedded fonts. Both are optional. fontFace is told about every @font-face rule of the stylesheets a chapter
+    // uses (repeatedly, once per chapter: the receiver deduplicates). fontFamily maps one lower-case family name to
+    // the id of a usable embedded family, or 0 if there is none; the parser walks a CSS font-family list with it.
+    std::function<void(const FontFaceDecl&)> fontFace;
+    std::function<int(const std::string& family)> fontFamily;
 };
 
 // html: the chapter markup; dir: the chapter's folder inside the book (for resolving stylesheet and image paths)

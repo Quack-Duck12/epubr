@@ -5,6 +5,68 @@
 #include "xml.h"
 #include "pathutil.h"
 
+namespace {
+const char* ALG_IDPF = "http://www.idpf.org/2008/embedding";
+const char* ALG_ADOBE = "http://ns.adobe.com/pdf/enc#RC";
+
+// SHA-1 (RFC 3174), only for the key of IDPF font obfuscation.
+void sha1(const std::string& in, unsigned char out[20]) {
+    uint32_t h[5] = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u};
+    std::string m = in;
+    m += (char)0x80;
+    while (m.size() % 64 != 56) m += '\0';
+    uint64_t bits = (uint64_t)in.size() * 8;
+    for (int i = 7; i >= 0; --i) m += (char)((bits >> (i * 8)) & 0xFF);
+    auto rol = [](uint32_t v, int n) { return (v << n) | (v >> (32 - n)); };
+    for (size_t off = 0; off < m.size(); off += 64) {
+        uint32_t w[80];
+        for (int i = 0; i < 16; ++i) {
+            const unsigned char* p = (const unsigned char*)m.data() + off + 4 * i;
+            w[i] = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+        }
+        for (int i = 16; i < 80; ++i) w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+        for (int i = 0; i < 80; ++i) {
+            uint32_t f, k;
+            if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999u; }
+            else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+            else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+            uint32_t t = rol(a, 5) + f + e + k + w[i];
+            e = d; d = c; c = rol(b, 30); b = a; a = t;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+    }
+    for (int i = 0; i < 5; ++i) { out[4 * i] = (unsigned char)(h[i] >> 24); out[4 * i + 1] = (unsigned char)(h[i] >> 16); out[4 * i + 2] = (unsigned char)(h[i] >> 8); out[4 * i + 3] = (unsigned char)h[i]; }
+}
+
+bool fontMagic(const std::string& d) {  // TrueType, OpenType/CFF, collection, WOFF, WOFF2
+    if (d.size() < 4) return false;
+    return d.compare(0, 4, std::string("\0\1\0\0", 4)) == 0 || d.compare(0, 4, "OTTO") == 0 || d.compare(0, 4, "true") == 0 ||
+           d.compare(0, 4, "ttcf") == 0 || d.compare(0, 4, "wOFF") == 0 || d.compare(0, 4, "wOF2") == 0;
+}
+
+void xorPrefix(std::string& d, const unsigned char* key, size_t keyLen, size_t count) {
+    count = std::min(count, d.size());
+    for (size_t i = 0; i < count; ++i) d[i] = (char)((unsigned char)d[i] ^ key[i % keyLen]);
+}
+
+bool uuidKey(const std::string& ident, unsigned char out[16]) {  // "urn:uuid:xxxxxxxx-xxxx-..." -> 16 bytes
+    std::string hex;
+    std::string t = ident;
+    size_t u = t.find("uuid:");
+    if (u != std::string::npos) t = t.substr(u + 5);
+    for (char c : t) {
+        if (c == '-' || c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '{' || c == '}') continue;
+        if (!isxdigit((unsigned char)c)) return false;
+        hex += c;
+    }
+    if (hex.size() != 32) return false;
+    for (int i = 0; i < 16; ++i) out[i] = (unsigned char)strtol(hex.substr(2 * i, 2).c_str(), nullptr, 16);
+    return true;
+}
+}  // namespace
+
 
 static std::string dirOf(const std::string& p) {
     size_t s = p.rfind('/');
@@ -113,6 +175,12 @@ bool Epub::load(const char* path, std::string& err, bool metaOnly) {
             if (t.type == Tok::OPEN) {
                 if (t.name == "metadata") inMeta = true;
                 else if (t.name == "title" && inMeta && title.empty()) inTitle = true;
+                else if (t.name == "package") { if (auto* a = t.get("unique-identifier")) uniqueId_ = *a; }
+                else if (inMeta && t.name == "identifier" && !t.selfClose) {
+                    auto* id = t.get("id");
+                    idents_.emplace_back(id ? *id : std::string(), std::string());
+                    fld = &idents_.back().second;
+                }
                 else if (inMeta && t.name == "creator" && !t.selfClose) { authors.emplace_back(); fld = &authors.back(); }
                 else if (inMeta && t.name == "publisher" && publisher.empty()) fld = &publisher;
                 else if (inMeta && t.name == "language" && language.empty()) fld = &language;
@@ -130,6 +198,16 @@ bool Epub::load(const char* path, std::string& err, bool metaOnly) {
                     if (id && href) {
                         auto* pr = t.get("properties");
                         manifest[*id] = {resolvePath(opfDir, *href), pr ? *pr : ""};
+                        {   // font resources (embedded fonts), by media type or by extension
+                            std::string mt, hl = manifest[*id].href;
+                            if (auto* m = t.get("media-type")) mt = *m;
+                            for (auto& c : mt) c = (char)tolower((unsigned char)c);
+                            for (auto& c : hl) c = (char)tolower((unsigned char)c);
+                            auto ends = [&](const char* e) { size_t n = strlen(e); return hl.size() > n && hl.compare(hl.size() - n, n, e) == 0; };
+                            bool isFont = mt.compare(0, 5, "font/") == 0 || mt.find("font") != std::string::npos || mt == "application/vnd.ms-opentype" ||
+                                          ends(".ttf") || ends(".otf") || ends(".ttc") || ends(".woff") || ends(".woff2");
+                            if (isFont && std::find(fontFiles.begin(), fontFiles.end(), manifest[*id].href) == fontFiles.end()) fontFiles.push_back(manifest[*id].href);
+                        }
                         if (pr && pr->find("nav") != std::string::npos) navPath = manifest[*id].href;
                         if (pr && pr->find("cover-image") != std::string::npos) coverPath = manifest[*id].href;
                     }
@@ -140,7 +218,7 @@ bool Epub::load(const char* path, std::string& err, bool metaOnly) {
             else if (t.type == Tok::TEXT && posFld) *posFld += decodeEntities(t.text);
             else if (t.type == Tok::CLOSE) {
                 if (t.name == "title") inTitle = false;
-                if (t.name == "creator" || t.name == "publisher" || t.name == "language") fld = nullptr;
+                if (t.name == "creator" || t.name == "publisher" || t.name == "language" || t.name == "identifier") fld = nullptr;
                 if (t.name == "meta") { fld = nullptr; posFld = nullptr; }
                 if (t.name == "metadata") inMeta = false;
             }
@@ -163,6 +241,7 @@ bool Epub::load(const char* path, std::string& err, bool metaOnly) {
             }
     }
     if (metaOnly) { if (title.empty()) title = "Untitled"; return true; }
+    parseEncryption();
 
     for (auto& id : ids) {
         auto it = manifest.find(id);
@@ -239,4 +318,77 @@ void Epub::parseNav(const std::string& path) {
             }
         }
     }
+}
+
+// META-INF/encryption.xml lists resources whose bytes are not stored as is. Two schemes only scramble the first bytes
+// of a font so that other software does not pick it up (IDPF "font mangling" and Adobe's variant); anything else
+// listed there is real encryption (DRM), which this reader cannot open.
+void Epub::parseEncryption() {
+    enc_.clear();
+    std::string xml;
+    if (!read("META-INF/encryption.xml", xml)) return;
+    Lexer lx(xml);
+    Tok t;
+    int alg = 0;
+    while (lx.next(t)) {
+        if (t.type != Tok::OPEN) continue;
+        if (t.name == "encrypteddata") alg = 0;
+        else if (t.name == "encryptionmethod") {
+            auto* a = t.get("algorithm");
+            alg = !a ? 3 : (*a == ALG_IDPF ? 1 : (*a == ALG_ADOBE ? 2 : 3));
+        } else if (t.name == "cipherreference") {
+            if (auto* u = t.get("uri")) enc_[resolvePath("", *u)] = alg ? alg : 3;
+            alg = 0;
+        }
+    }
+}
+
+std::string Epub::findFont(const std::string& path) const {
+    auto low = [](std::string v) { for (auto& c : v) c = (char)tolower((unsigned char)c); return v; };
+    auto base = [](const std::string& v) { size_t s = v.rfind('/'); return s == std::string::npos ? v : v.substr(s + 1); };
+    for (auto& f : fontFiles) if (f == path) return f;
+    std::string lp = low(path), lb = low(base(path)), only;
+    int n = 0;
+    for (auto& f : fontFiles) {
+        if (low(f) == lp) return f;
+        if (low(base(f)) == lb) { only = f; ++n; }
+    }
+    return n == 1 ? only : std::string();
+}
+
+bool Epub::readFont(const std::string& path, std::string& out, std::string& err) {
+    if (!read(path, out)) { err = "the font file is not in the book"; return false; }
+    auto it = enc_.find(path);
+    if (it == enc_.end()) return true;
+    if (it->second == 3) { err = "the font is encrypted (DRM), not just obfuscated"; return false; }
+    // the key comes from the package's unique identifier; a book that names the wrong one still works if another
+    // identifier restores a valid font header
+    std::vector<std::string> idents;
+    for (auto& p : idents_) if (!uniqueId_.empty() && p.first == uniqueId_) idents.push_back(p.second);
+    for (auto& p : idents_) if (uniqueId_.empty() || p.first != uniqueId_) idents.push_back(p.second);
+    for (const std::string& id : idents) {
+        std::string d = out;
+        if (it->second == 1) {  // IDPF: SHA-1 of the identifier without white space, first 1040 bytes
+            std::vector<std::string> variants;
+            std::string s;
+            for (char c : id) if (c != ' ' && c != '\t' && c != '\r' && c != '\n') s += c;
+            variants.push_back(s);
+            if (s.compare(0, 9, "urn:uuid:") == 0) variants.push_back(s.substr(9));
+            for (auto& v : variants) {
+                unsigned char key[20];
+                sha1(v, key);
+                std::string x = out;
+                xorPrefix(x, key, 20, 1040);
+                if (fontMagic(x)) { out.swap(x); return true; }
+            }
+        } else {        // Adobe: the 16 bytes of the identifier's UUID, first 1024 bytes
+            unsigned char key[16];
+            if (!uuidKey(id, key)) continue;
+            xorPrefix(d, key, 16, 1024);
+            if (fontMagic(d)) { out.swap(d); return true; }
+        }
+    }
+    if (fontMagic(out)) return true;  // listed, but stored plain
+    err = "the obfuscated font could not be restored (no identifier produced a valid font)";
+    return false;
 }

@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdio>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include "miniz.h"
 
@@ -20,6 +21,7 @@ struct Epub {
     std::vector<std::string> spine;     // zip paths in reading order
     std::vector<double> sizes;          // uncompressed bytes per spine item
     std::vector<TocEntry> toc;
+    std::vector<std::string> fontFiles; // font resources the package manifest declares (zip paths)
 
     Epub() = default;
     Epub(const Epub&) = delete;
@@ -28,6 +30,12 @@ struct Epub {
 
     bool load(const char* path, std::string& err, bool metaOnly = false);  // metaOnly: stop after metadata + cover
     bool read(const std::string& name, std::string& out);
+    // A font file of the book. Fonts that META-INF/encryption.xml lists as obfuscated (IDPF or Adobe font
+    // mangling) are restored to the real font; the archive itself is never modified. err says why it failed.
+    bool readFont(const std::string& path, std::string& out, std::string& err);
+    // The manifest font a stylesheet's url() means: the exact path, or the same path in another letter case, or the
+    // only font with that file name. Empty if there is none.
+    std::string findFont(const std::string& path) const;
 
 private:
     mz_zip_archive zip_{};
@@ -36,6 +44,10 @@ private:
     void parseNcx(const std::string& path, const std::vector<std::string>& idx);
     void parseNav(const std::string& path);
     int spineIndex(const std::string& path) const;
+    void parseEncryption();
+    std::unordered_map<std::string, int> enc_;                       // zip path -> 1 IDPF font mangling, 2 Adobe, 3 anything else (DRM)
+    std::vector<std::pair<std::string, std::string>> idents_;        // dc:identifier (id attribute, text), in document order
+    std::string uniqueId_;                                           // package@unique-identifier
 };
 
 std::string resolvePath(const std::string& dir, const std::string& href);  // decoded, fragment stripped

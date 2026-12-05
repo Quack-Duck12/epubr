@@ -25,6 +25,7 @@
 #include "icon_data.h"
 #include "layout.h"
 #include "library.h"
+#include "bookfonts.h"
 #include "db.h"
 #include "log.h"
 #include "pathutil.h"
@@ -145,6 +146,7 @@ struct App {
     bool scanSub = true, resetOn = false;
     CssCachePtr css;            // parsed stylesheets of the open book
     bool bookCss = true;        // follow the book's own formatting (its CSS)
+    bool bookFonts = true;      // use the fonts embedded in the book (@font-face), when its formatting is on
     int themeFirst = 0, themeSeen = -1;  // theme strip in View: first visible card, last theme shown
 
     // links
@@ -254,7 +256,7 @@ bool parseColor(const std::string& in, Color& out) {  // #RRGGBB, #RGB, #RRGGBBA
     out = Color{(unsigned char)n[0], (unsigned char)n[1], (unsigned char)n[2], (unsigned char)n[3]};
     return true;
 }
-bool parseThemeFile(const std::filesystem::path& p, Theme& th, std::string& err) {
+bool parseThemeFile(const std::filesystem::path& p, Theme& th, std::string& err, bool* hidden = nullptr) {
     std::ifstream in(p);
     if (!in) { err = "cannot read file"; return false; }
     std::string line, name;
@@ -267,12 +269,14 @@ bool parseThemeFile(const std::filesystem::path& p, Theme& th, std::string& err)
         if (eq == std::string::npos) continue;
         std::string k = thLower(thTrim(l.substr(0, eq))), v = thTrim(l.substr(eq + 1));
         if (k == "name") { name = v; continue; }
+        if (k == "hidden" || k == "disabled") { std::string b = thLower(v); if (hidden) *hidden = (b == "true" || b == "1" || b == "yes"); continue; }
         int slot = (k == "background" || k == "bg") ? 0 : (k == "text" || k == "fg" || k == "foreground") ? 1 : (k == "dim" || k == "muted") ? 2
                  : k == "accent" ? 3 : (k == "panel" || k == "surface") ? 4 : -1;
         if (slot < 0) continue;
         if (!parseColor(v, c[slot])) { err = "bad colour for '" + k + "'"; return false; }
         has[slot] = true;
     }
+    if (hidden && *hidden) return true;  // switched off: the colours do not matter
     if (!has[0] || !has[1]) { err = "needs at least background and text"; return false; }
     c[0].a = c[1].a = 255;
     if (!has[2]) c[2] = mixColor(c[1], c[0], 0.5f);
@@ -301,44 +305,61 @@ int themeIndex(const std::string& name) {
     for (size_t i = 0; i < THEMES.size(); ++i) if (thLower(THEMES[i].name) == thLower(name)) return (int)i;
     return -1;
 }
+std::vector<std::filesystem::path> themeFilesIn(const std::filesystem::path& dir) {
+    namespace fs = std::filesystem;
+    std::vector<fs::path> files;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(ec) && thLower(it->path().extension().u8string()) == ".theme") files.push_back(it->path());
+    return files;
+}
+// Themes come from plain .theme files. The folders, most personal first: the themes folder inside the settings
+// folder, then the ones that ship with the program (themes/ or assets/themes/ next to it; assets/themes/ in the
+// working folder when run from the source tree). A file in an earlier folder replaces a same-named file in a later
+// one, and a file with "hidden = true" switches that theme off. The picker lists them in file name order.
 void loadThemes() {
     namespace fs = std::filesystem;
     std::string cur = (A.theme >= 0 && A.theme < (int)THEMES.size()) ? THEMES[A.theme].name : "";
     themeErrors.clear();
-    std::vector<fs::path> dirs;
     std::error_code ec;
+    std::vector<fs::path> dirs;
+    auto addDir = [&](const fs::path& p) {
+        if (!fs::is_directory(p, ec)) return;
+        for (auto& d : dirs) if (fs::equivalent(p, d, ec)) return;
+        dirs.push_back(p);
+    };
     std::string cd = themesDir();
-    if (!cd.empty()) dirs.push_back(fs::u8path(cd));
-    fs::path ex = pu::toPath(pu::exeDir()) / "themes";  // themes next to the program work too
-    if (fs::is_directory(ex, ec) && (dirs.empty() || !fs::equivalent(ex, dirs[0], ec))) dirs.push_back(ex);
+    fs::path userDir = cd.empty() ? fs::path() : fs::u8path(cd);
+    if (!cd.empty()) { fs::create_directories(userDir, ec); addDir(userDir); }
+    fs::path exe = pu::toPath(pu::exeDir());
+    addDir(exe / "themes");
+    addDir(exe / "assets" / "themes");
+    addDir(exe / ".." / "assets" / "themes");
+    addDir(fs::current_path(ec) / "assets" / "themes");
+    bool any = false;
+    for (auto& d : dirs) if (!themeFilesIn(d).empty()) any = true;
+    if (!any && !cd.empty()) { writeDefaultThemes(userDir); addDir(userDir); }  // nothing anywhere: write the built-ins as editable examples
+
+    std::map<std::string, fs::path> byFile;  // lower-case file name -> path; the first folder to have it wins; sorted by name
+    for (auto& d : dirs) for (auto& f : themeFilesIn(d)) byFile.emplace(thLower(f.filename().u8string()), f);
     std::vector<Theme> out;
-    for (size_t di = 0; di < dirs.size(); ++di) {
-        const fs::path& dp = dirs[di];
-        if (di == 0) {  // first run: write the built-in themes out as editable examples
-            fs::create_directories(dp, ec);
-            bool any = false;
-            for (fs::directory_iterator it(dp, ec), end; !ec && it != end; it.increment(ec)) if (thLower(it->path().extension().u8string()) == ".theme") any = true;
-            if (!any) writeDefaultThemes(dp);
+    for (auto& kv : byFile) {
+        const fs::path& f = kv.second;
+        Theme th;
+        std::string err;
+        bool hide = false;
+        if (!parseThemeFile(f, th, err, &hide)) { themeErrors.push_back(f.filename().u8string() + ": " + err); continue; }
+        if (hide) continue;
+        if (th.name.empty()) {
+            std::string st = f.stem().u8string();
+            size_t k = 0;
+            while (k < st.size() && (std::isdigit((unsigned char)st[k]) || st[k] == '-' || st[k] == '_' || st[k] == ' ')) ++k;
+            th.name = k < st.size() ? st.substr(k) : st;
+            if (!th.name.empty()) th.name[0] = (char)std::toupper((unsigned char)th.name[0]);
         }
-        std::vector<fs::path> files;
-        for (fs::directory_iterator it(dp, ec), end; !ec && it != end; it.increment(ec))
-            if (it->is_regular_file(ec) && thLower(it->path().extension().u8string()) == ".theme") files.push_back(it->path());
-        std::sort(files.begin(), files.end(), [](const fs::path& a, const fs::path& b) { return thLower(a.filename().u8string()) < thLower(b.filename().u8string()); });
-        for (auto& f : files) {
-            Theme th;
-            std::string err;
-            if (!parseThemeFile(f, th, err)) { themeErrors.push_back(f.filename().u8string() + ": " + err); continue; }
-            if (th.name.empty()) {
-                std::string st = f.stem().u8string();
-                size_t k = 0;
-                while (k < st.size() && (std::isdigit((unsigned char)st[k]) || st[k] == '-' || st[k] == '_' || st[k] == ' ')) ++k;
-                th.name = k < st.size() ? st.substr(k) : st;
-                if (!th.name.empty()) th.name[0] = (char)std::toupper((unsigned char)th.name[0]);
-            }
-            bool dup = false;
-            for (auto& o : out) if (thLower(o.name) == thLower(th.name)) dup = true;
-            if (!dup) out.push_back(th);
-        }
+        bool dup = false;
+        for (auto& o : out) if (thLower(o.name) == thLower(th.name)) dup = true;
+        if (!dup) out.push_back(th);
     }
     if (out.empty()) { out.assign(BUILTIN_THEMES, BUILTIN_THEMES + 4); themeErrors.push_back("No usable theme files found; using the built-in themes"); }
     THEMES = out;
@@ -401,6 +422,7 @@ bool loadIniState(const std::string& path) {
         A.theme = ti >= 0 ? ti : std::clamp(num("theme", 0), 0, (int)THEMES.size() - 1);
     }
     A.bookCss = num("book_css", 1) != 0;
+    A.bookFonts = num("book_fonts", 1) != 0;
     A.booksDirSetting = hexDecode(iniGet(ini, "settings", "books_dir"));
     A.scanSub = num("books_subfolders", 1) != 0;
     A.fonts.setSans(num("sans", 0) != 0);
@@ -443,6 +465,7 @@ std::map<std::string, std::string> settingsMap() {
     m["font_size"] = std::to_string(A.fontPt);
     m["theme_name"] = TH().name;
     m["book_css"] = A.bookCss ? "1" : "0";
+    m["book_fonts"] = A.bookFonts ? "1" : "0";
     m["books_dir"] = A.booksDirSetting;
     m["books_subfolders"] = A.scanSub ? "1" : "0";
     m["sans"] = A.fonts.isSans() ? "1" : "0";
@@ -463,6 +486,7 @@ void applySettings(const std::map<std::string, std::string>& m) {
     int ti = themeIndex(str("theme_name", ""));
     A.theme = ti >= 0 ? ti : 0;
     A.bookCss = num("book_css", 1) != 0;
+    A.bookFonts = num("book_fonts", 1) != 0;
     A.booksDirSetting = str("books_dir", "");
     A.scanSub = num("books_subfolders", 1) != 0;
     A.fonts.setSans(num("sans", 0) != 0);
@@ -808,6 +832,7 @@ void openChapter(int idx, float frac = 0, const std::string& frag = "", bool end
     env.read = [](const std::string& p, std::string& out) { return A.book && A.book->read(p, out); };
     env.css = A.css.get();
     env.useBookCss = A.bookCss;
+    bookfonts::attach(env, A.book.get(), A.fonts, &A.bookFonts);
     try {
         parseChapter(html, sl == std::string::npos ? "" : A.book->spine[idx].substr(0, sl), A.doc, env);
     } catch (const std::exception& ex) {
@@ -889,6 +914,7 @@ bool openBook(const std::string& argPath) {
     A.focus = 0; A.menuOn = A.editOn = A.linkOn = false;
     A.back.clear();
     A.css.reset();
+    A.fonts.clearBookFonts();  // the new book brings its own fonts
     closePanel();
     A.findQ.clear();
     A.lay.height = 0;
@@ -972,7 +998,7 @@ void restoreBackupFrom(const std::string& src) {
         std::filesystem::create_directories(pu::toPath(dir), mk);
         if (!db::exportTo(dir + "/before-restore.db", e2)) elog::warn("Could not write the safety copy before restoring: " + e2);
     }
-    A.book.reset(); A.css.reset(); A.saved.clear(); A.marks.clear(); A.ignored.clear(); A.covers.clear();
+    A.book.reset(); A.css.reset(); A.fonts.clearBookFonts(); A.saved.clear(); A.marks.clear(); A.ignored.clear(); A.covers.clear();
     A.fontPt = 20; A.theme = 0; A.fonts.setSans(false); A.spacing = 1.5f; A.colIdx = 1; A.booksDirSetting.clear(); A.scanSub = true;
     A.justify = true; A.smooth = true; A.pinBar = false; A.dualMode = 2;
     if (isDb) {
@@ -1200,6 +1226,7 @@ void goHome() {
     A.maxScroll = A.scroll = A.target = 0;
     A.back.clear();
     A.css.reset();
+    A.fonts.clearBookFonts();
     SetWindowTitle("epubr");
     A.dirty = true;
 }
@@ -1452,8 +1479,8 @@ void seekBook(float f) {
 // Small-caps pieces are stored in their original case and drawn as capitals; measure what is drawn.
 float measureWord(const Word& w, size_t bytes) {
     const char* s = A.lay.pool.data() + w.off;
-    if (w.style & ST_UC) { std::string u = mapCase(s, bytes, 1); return A.fonts.measure(u.data(), u.size(), w.style, w.px); }
-    return A.fonts.measure(s, bytes, w.style, w.px);
+    if (w.style & ST_UC) { std::string u = mapCase(s, bytes, 1); return A.fonts.measure(u.data(), u.size(), w.style, w.px, w.fam); }
+    return A.fonts.measure(s, bytes, w.style, w.px, w.fam);
 }
 float wordW(const Word& w) { return measureWord(w, w.len); }
 float prefixW(const Word& w, int bytes) { return measureWord(w, (size_t)bytes); }
@@ -1496,7 +1523,7 @@ int charAt(const Word& w, float rel) {
     while (p < e) {
         const char* q = p;
         uint32_t cp = u8next(q, e);
-        float a = A.fonts.adv(w.style, w.px, (w.style & ST_UC) ? upperCp(cp) : cp);
+        float a = A.fonts.adv(w.style, w.px, (w.style & ST_UC) ? upperCp(cp) : cp, w.fam);
         if (rel < acc + a * 0.5f) return (int)(p - s);
         acc += a;
         p = q;
@@ -2020,8 +2047,8 @@ void drawLines(float docTop, float docBot, float screenTop, float ox) {
                 Color tc = w.link >= 0 ? t.accent : t.fg;
                 if (w.style & ST_UC) {
                     std::string up = mapCase(L.pool.data() + w.off, w.len, 1);
-                    A.fonts.draw(up.data(), up.size(), ox + w.x, by, w.style, w.px, tc);
-                } else A.fonts.draw(L.pool.data() + w.off, w.len, ox + w.x, by, w.style, w.px, tc);
+                    A.fonts.draw(up.data(), up.size(), ox + w.x, by, w.style, w.px, tc, w.fam);
+                } else A.fonts.draw(L.pool.data() + w.off, w.len, ox + w.x, by, w.style, w.px, tc, w.fam);
                 if (w.style & (ST_UNDER | ST_STRIKE)) {  // text-decoration from the book, joined across the space to the next word
                     float x1 = ox + w.x + wordW(w);
                     if (i + 1 < ln.w0 + ln.n && (L.words[i + 1].style & w.style & (ST_UNDER | ST_STRIKE))) x1 = ox + L.words[i + 1].x;
@@ -2300,6 +2327,14 @@ void panelText() {
     });
     y += row;
 
+    label("Use the book's fonts", x, y, row, 0, A.uiPx, A.bookCss ? t.fg : t.dim);
+    if (toggle(Rectangle{x, y, iw, row}, A.bookFonts)) defer([] {
+        A.bookFonts = !A.bookFonts;
+        if (A.book) openChapter(A.chap, A.lay.height > 0 ? A.scroll / A.lay.height : 0.0f);
+        saveState();
+    });
+    y += row;
+
     label("Justify text", x, y, row, 0, A.uiPx, t.fg);
     if (toggle(Rectangle{x, y, iw, row}, A.justify)) defer([] { A.justify = !A.justify; relayout(-1); saveState(); });
     y += row;
@@ -2313,7 +2348,7 @@ void panelText() {
     y += row + u * 0.4f;
 
     if (btnO(Rectangle{x, y, iw, u * 2.4f}, "Reset to defaults"))
-        defer([] { A.fontPt = 20; A.spacing = 1.5f; A.colIdx = 1; A.justify = true; A.smooth = true; A.pinBar = false; A.bookCss = true; if (A.book) openChapter(A.chap, A.lay.height > 0 ? A.scroll / A.lay.height : 0.0f); else relayout(-1); saveState(); });
+        defer([] { A.fontPt = 20; A.spacing = 1.5f; A.colIdx = 1; A.justify = true; A.smooth = true; A.pinBar = false; A.bookCss = true; A.bookFonts = true; if (A.book) openChapter(A.chap, A.lay.height > 0 ? A.scroll / A.lay.height : 0.0f); else relayout(-1); saveState(); });
     endPanel(r, y + u * 2.4f);
 }
 

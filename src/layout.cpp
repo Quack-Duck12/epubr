@@ -15,16 +15,17 @@ struct Tk {
     float w;
     bool sp, brk, cb;
     int link;
+    uint16_t fam;
 };
 
-float measureTok(Fonts& F, const char* s, size_t n, int st, int px) {
+float measureTok(Fonts& F, const char* s, size_t n, int st, int px, int fam) {
     if (st & ST_UC) {
         std::string u = mapCase(s, n, 1);
-        return F.measure(u.data(), u.size(), st, px);
+        return F.measure(u.data(), u.size(), st, px, fam);
     }
-    return F.measure(s, n, st, px);
+    return F.measure(s, n, st, px, fam);
 }
-float advTok(Fonts& F, int st, int px, uint32_t cp) { return F.adv(st, px, (st & ST_UC) ? upperCp(cp) : cp); }
+float advTok(Fonts& F, int st, int px, uint32_t cp, int fam) { return F.adv(st, px, (st & ST_UC) ? upperCp(cp) : cp, fam); }
 
 }  // namespace
 
@@ -74,10 +75,10 @@ void layoutChapter(Fonts& F, const Chapter& ch, const LayoutIn& in, const ImgDim
         float firstPx = std::max(b.firstEm * in.px + b.firstFrac * in.width, -indent);
         toks.clear();
 
-        auto addPiece = [&](const char* s, const char* p, int st, int px, bool sp, int link, bool cb) {
-            float w = measureTok(F, s, p - s, st, px);
+        auto addPiece = [&](const char* s, const char* p, int st, int px, bool sp, int link, bool cb, uint16_t fam) {
+            float w = measureTok(F, s, p - s, st, px, fam);
             if (w <= avail) {
-                toks.push_back({(uint32_t)L.pool.size(), (uint16_t)(p - s), (uint8_t)st, (uint16_t)px, w, sp, false, cb, link});
+                toks.push_back({(uint32_t)L.pool.size(), (uint16_t)(p - s), (uint8_t)st, (uint16_t)px, w, sp, false, cb, link, fam});
                 L.pool.append(s, p - s);
                 return;
             }
@@ -89,11 +90,11 @@ void layoutChapter(Fonts& F, const Chapter& ch, const LayoutIn& in, const ImgDim
                 while (q < p) {
                     const char* nx = q;
                     uint32_t cp = u8next(nx, p);
-                    float a = advTok(F, st, px, cp);
+                    float a = advTok(F, st, px, cp, fam);
                     if (cw + a > avail && q > c0) break;
                     cw += a; q = nx;
                 }
-                toks.push_back({(uint32_t)L.pool.size(), (uint16_t)(q - c0), (uint8_t)st, (uint16_t)px, cw, first ? sp : false, false, first ? cb : true, link});
+                toks.push_back({(uint32_t)L.pool.size(), (uint16_t)(q - c0), (uint8_t)st, (uint16_t)px, cw, first ? sp : false, false, first ? cb : true, link, fam});
                 L.pool.append(c0, q - c0);
                 first = false;
             }
@@ -109,10 +110,10 @@ void layoutChapter(Fonts& F, const Chapter& ch, const LayoutIn& in, const ImgDim
             while (p < e) {
                 char c = *p;
                 if (c == ' ' || c == '\t') { sp = true; ++p; continue; }
-                if (c == '\n') { toks.push_back({0, 0, 0, (uint16_t)px, 0, false, true, true, -1}); sp = false; ++p; continue; }
+                if (c == '\n') { toks.push_back({0, 0, 0, (uint16_t)px, 0, false, true, true, -1, r.fam}); sp = false; ++p; continue; }
                 const char* s = p;
                 while (p < e && *p != ' ' && *p != '\t' && *p != '\n') ++p;
-                if (!sc) addPiece(s, p, st, px, sp, r.link, true);
+                if (!sc) addPiece(s, p, st, px, sp, r.link, true, r.fam);
                 else {  // small caps: lowercase letters become capitals at a smaller size
                     int spx = std::max(6, (int)std::lround(px * 0.8));
                     const char* q = s;
@@ -127,7 +128,7 @@ void layoutChapter(Fonts& F, const Chapter& ch, const LayoutIn& in, const ImgDim
                             if (isLowerCp(u8next(nx, p)) != low) break;
                             q = nx;
                         }
-                        addPiece(a, q, low ? (st | ST_UC) : st, low ? spx : px, firstPiece ? sp : false, r.link, firstPiece);
+                        addPiece(a, q, low ? (st | ST_UC) : st, low ? spx : px, firstPiece ? sp : false, r.link, firstPiece, r.fam);
                         firstPiece = false;
                     }
                 }
@@ -141,16 +142,17 @@ void layoutChapter(Fonts& F, const Chapter& ch, const LayoutIn& in, const ImgDim
 
         // the line height follows the largest text in the block; spaces follow the main text size
         int maxPx = 0, domPx = 0;
+        uint16_t maxFam = 0, domFam = 0;  // the book font of the largest text, and of the main text
         for (const Tk& t : toks) {
             if (t.brk) continue;
-            maxPx = std::max<int>(maxPx, t.px);
-            if (!domPx && !(t.st & (ST_SUP | ST_SUB))) domPx = t.px;
+            if (t.px > maxPx) { maxPx = t.px; maxFam = t.fam; }
+            if (!domPx && !(t.st & (ST_SUP | ST_SUB))) { domPx = t.px; domFam = t.fam; }
         }
         if (!maxPx) maxPx = bpx;
-        if (!domPx) domPx = maxPx;
+        if (!domPx) { domPx = maxPx; domFam = maxFam; }
         float lineH = maxPx * in.spacing;
-        float spW = F.adv(0, domPx, ' ');
-        float asc = F.ascent(0, maxPx), desc = F.descent(0, maxPx);
+        float spW = F.adv(0, domPx, ' ', domFam);
+        float asc = F.ascent(0, maxPx, maxFam), desc = F.descent(0, maxPx, maxFam);
         float baseOff = (lineH - (asc + desc)) / 2 + asc;
 
         int mode = 0;  // 0 left, 2 center, 3 right
@@ -185,7 +187,7 @@ void layoutChapter(Fonts& F, const Chapter& ch, const LayoutIn& in, const ImgDim
             uint32_t w0 = (uint32_t)L.words.size();
             for (size_t k = a; k < z; ++k) {
                 if (k > a && toks[k].sp) x += spW + extra;
-                L.words.push_back({x0 + x, toks[k].off, toks[k].len, toks[k].st, toks[k].px, toks[k].link});
+                L.words.push_back({x0 + x, toks[k].off, toks[k].len, toks[k].st, toks[k].px, toks[k].link, toks[k].fam});
                 x += toks[k].w;
             }
             L.lines.push_back(Line{y, lineH, y + baseOff, w0, (uint16_t)(z - a), 0, -1, 0, 0});

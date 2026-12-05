@@ -53,6 +53,12 @@ Copy-Item (Join-Path $ProjectRoot 'LICENSE-miniz') $StageDir
 Copy-Item (Join-Path $ProjectRoot 'LICENSE-lexbor') $StageDir
 Copy-Item (Join-Path $ProjectRoot 'NOTICE-lexbor') $StageDir
 
+# Bundled themes (read by the program from a themes folder next to epubr.exe).
+$ThemesDir = Join-Path $ProjectRoot 'assets\themes'
+if (Test-Path $ThemesDir -PathType Container) {
+    Copy-Item $ThemesDir (Join-Path $StageDir 'themes') -Recurse
+}
+
 # Include optional bundled fonts if the project has them.
 $FontsDir = Join-Path $ProjectRoot 'fonts'
 if (Test-Path $FontsDir -PathType Container) {
