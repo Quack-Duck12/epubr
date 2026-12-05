@@ -26,6 +26,7 @@
 #include "layout.h"
 #include "library.h"
 #include "bookfonts.h"
+#include "fontlib.h"
 #include "db.h"
 #include "log.h"
 #include "pathutil.h"
@@ -147,6 +148,8 @@ struct App {
     CssCachePtr css;            // parsed stylesheets of the open book
     bool bookCss = true;        // follow the book's own formatting (its CSS)
     bool bookFonts = true;      // use the fonts embedded in the book (@font-face), when its formatting is on
+    bool sysFonts = true;       // a font the book asks for but lacks: look among the installed fonts
+    bool packFonts = true;      // ... then in epubr's font folders (settings folder fonts/, fonts/ and assets/fonts/ next to the program)
     int themeFirst = 0, themeSeen = -1;  // theme strip in View: first visible card, last theme shown
 
     // links
@@ -367,6 +370,32 @@ void loadThemes() {
     A.theme = idx >= 0 ? idx : std::clamp(A.theme, 0, (int)THEMES.size() - 1);
 }
 
+// ---------------------------------------------------------------- fonts: font files in folders, like themes
+// epubr's font folders, most personal first: fonts/ inside the settings folder, then the fonts that ship with the
+// program (fonts/ or assets/fonts/ next to it; assets/fonts/ in the working folder when run from the source tree).
+std::string fontsDir() { std::string d = configDir(); return d.empty() ? d : d + "/fonts"; }
+
+void loadFontFolders() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::vector<fs::path> dirs;
+    auto addDir = [&](const fs::path& p) {
+        if (!fs::is_directory(p, ec)) return;
+        for (auto& d : dirs) if (fs::equivalent(p, d, ec)) return;
+        dirs.push_back(p);
+    };
+    std::string fd = fontsDir();
+    if (!fd.empty()) { fs::create_directories(fs::u8path(fd), ec); addDir(fs::u8path(fd)); }
+    fs::path exe = pu::toPath(pu::exeDir());
+    addDir(exe / "fonts");
+    addDir(exe / "assets" / "fonts");
+    addDir(exe / ".." / "assets" / "fonts");
+    addDir(fs::current_path(ec) / "assets" / "fonts");
+    std::vector<std::string> v;
+    for (auto& d : dirs) v.push_back(pu::toUtf8(d));
+    fontlib::setPackedFolders(v);
+}
+
 std::string hexDecode(const std::string& in) {
     auto nib = [](char c) -> int { if (c >= '0' && c <= '9') return c - '0'; if (c >= 'A' && c <= 'F') return c - 'A' + 10; if (c >= 'a' && c <= 'f') return c - 'a' + 10; return -1; };
     if (in.size() % 2) return {};
@@ -423,6 +452,8 @@ bool loadIniState(const std::string& path) {
     }
     A.bookCss = num("book_css", 1) != 0;
     A.bookFonts = num("book_fonts", 1) != 0;
+    A.sysFonts = num("system_fonts", 1) != 0;
+    A.packFonts = num("packed_fonts", 1) != 0;
     A.booksDirSetting = hexDecode(iniGet(ini, "settings", "books_dir"));
     A.scanSub = num("books_subfolders", 1) != 0;
     A.fonts.setSans(num("sans", 0) != 0);
@@ -466,6 +497,8 @@ std::map<std::string, std::string> settingsMap() {
     m["theme_name"] = TH().name;
     m["book_css"] = A.bookCss ? "1" : "0";
     m["book_fonts"] = A.bookFonts ? "1" : "0";
+    m["system_fonts"] = A.sysFonts ? "1" : "0";
+    m["packed_fonts"] = A.packFonts ? "1" : "0";
     m["books_dir"] = A.booksDirSetting;
     m["books_subfolders"] = A.scanSub ? "1" : "0";
     m["sans"] = A.fonts.isSans() ? "1" : "0";
@@ -487,6 +520,8 @@ void applySettings(const std::map<std::string, std::string>& m) {
     A.theme = ti >= 0 ? ti : 0;
     A.bookCss = num("book_css", 1) != 0;
     A.bookFonts = num("book_fonts", 1) != 0;
+    A.sysFonts = num("system_fonts", 1) != 0;
+    A.packFonts = num("packed_fonts", 1) != 0;
     A.booksDirSetting = str("books_dir", "");
     A.scanSub = num("books_subfolders", 1) != 0;
     A.fonts.setSans(num("sans", 0) != 0);
@@ -832,7 +867,7 @@ void openChapter(int idx, float frac = 0, const std::string& frag = "", bool end
     env.read = [](const std::string& p, std::string& out) { return A.book && A.book->read(p, out); };
     env.css = A.css.get();
     env.useBookCss = A.bookCss;
-    bookfonts::attach(env, A.book.get(), A.fonts, &A.bookFonts);
+    bookfonts::attach(env, A.book.get(), A.fonts, &A.bookFonts, &A.sysFonts, &A.packFonts);
     try {
         parseChapter(html, sl == std::string::npos ? "" : A.book->spine[idx].substr(0, sl), A.doc, env);
     } catch (const std::exception& ex) {
@@ -1321,6 +1356,21 @@ void browseBooksPath() {
     std::string err, p = pickFolder(err);
     if (!p.empty()) { A.setPath = p; applyBooksPath(); }
     else if (!err.empty()) toast(err);
+}
+
+// Fonts the book uses changed (a switch, or files in the font folders): drop what was loaded and read the chapter again.
+void refontBook() {
+    A.fonts.clearBookFonts();
+    if (A.book) openChapter(A.chap, A.lay.height > 0 ? A.scroll / A.lay.height : 0.0f);
+    saveState();
+}
+
+void openFontsFolder() {
+    std::string d = fontsDir(), err;
+    if (d.empty()) { toast("No settings folder available"); return; }
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::u8path(d), ec);
+    if (!openUrl(d, err)) toast(err.empty() ? "Could not open the folder" : err);
 }
 
 void openThemesFolder() {
@@ -2233,6 +2283,7 @@ void panelView() {
     float u = A.uiPx, pad = u * 1.1f, gap = u * 0.6f, cardH = u * 4.6f, row = u * 2.4f;
     int nth = (int)THEMES.size(), vis = std::min(3, nth);
     float h = pad + u * 1.7f + cardH + u * 0.8f + u * 1.7f + row + u * 0.8f + u * 1.7f + row + u * 0.8f + u * 1.7f + row + u * 0.2f + u * 1.3f + pad;
+    h += row * 2;  // the two font fallback switches
     Rectangle r = beginPanel(P_VIEW, u * 25, h);
     float x = r.x + pad, iw = r.width - pad * 2, y = r.y + pad - A.pScroll;
     section("THEME", x, y);
@@ -2328,11 +2379,16 @@ void panelText() {
     y += row;
 
     label("Use the book's fonts", x, y, row, 0, A.uiPx, A.bookCss ? t.fg : t.dim);
-    if (toggle(Rectangle{x, y, iw, row}, A.bookFonts)) defer([] {
-        A.bookFonts = !A.bookFonts;
-        if (A.book) openChapter(A.chap, A.lay.height > 0 ? A.scroll / A.lay.height : 0.0f);
-        saveState();
-    });
+    if (toggle(Rectangle{x, y, iw, row}, A.bookFonts)) defer([] { A.bookFonts = !A.bookFonts; refontBook(); });
+    y += row;
+
+    bool fb = A.bookCss && A.bookFonts;
+    label("Installed fonts if missing", x, y, row, 0, A.uiPx, fb ? t.fg : t.dim);
+    if (toggle(Rectangle{x, y, iw, row}, A.sysFonts)) defer([] { A.sysFonts = !A.sysFonts; refontBook(); });
+    y += row;
+
+    label("epubr fonts if missing", x, y, row, 0, A.uiPx, fb ? t.fg : t.dim);
+    if (toggle(Rectangle{x, y, iw, row}, A.packFonts)) defer([] { A.packFonts = !A.packFonts; refontBook(); });
     y += row;
 
     label("Justify text", x, y, row, 0, A.uiPx, t.fg);
@@ -2348,7 +2404,7 @@ void panelText() {
     y += row + u * 0.4f;
 
     if (btnO(Rectangle{x, y, iw, u * 2.4f}, "Reset to defaults"))
-        defer([] { A.fontPt = 20; A.spacing = 1.5f; A.colIdx = 1; A.justify = true; A.smooth = true; A.pinBar = false; A.bookCss = true; A.bookFonts = true; if (A.book) openChapter(A.chap, A.lay.height > 0 ? A.scroll / A.lay.height : 0.0f); else relayout(-1); saveState(); });
+        defer([] { A.fontPt = 20; A.spacing = 1.5f; A.colIdx = 1; A.justify = true; A.smooth = true; A.pinBar = false; A.bookCss = true; A.bookFonts = true; A.sysFonts = true; A.packFonts = true; A.fonts.clearBookFonts(); if (A.book) openChapter(A.chap, A.lay.height > 0 ? A.scroll / A.lay.height : 0.0f); else relayout(-1); saveState(); });
     endPanel(r, y + u * 2.4f);
 }
 
@@ -3253,12 +3309,15 @@ void panelSettings() {
     int sp = (int)(u * 0.8f);
     auto bookHint = wrapText("Every .epub in this folder is added automatically: at start, when you go Home, and when this window regains focus. Copy to Books uses it too. Pick a folder used only for books.", iw, 0, sp, 5);
     auto themeHint = wrapText("Themes are plain text files, one per theme. Add or edit a .theme file in this folder, then press Reload.", iw, 0, sp, 3);
+    auto fontHint = wrapText("Put .ttf, .otf or .ttc files in this folder for books that ask for a font they do not contain. Order: the book's own font, installed fonts, these folders. aliases.txt maps a missing name to one you add.", iw, 0, sp, 5);
     auto resetHint = wrapText("Removes every book, category, tag, series, reading position and bookmark from epubr. Your .epub files are not deleted.", iw, 0, sp, 4);
     auto diagHint = wrapText("Problems opening books or finding files are recorded with a time stamp. Your home folder is shown as ~ and no book text is logged, so the log is safe to share.", iw, 0, sp, 4);
     size_t nerr = std::min<size_t>(themeErrors.size(), 3);
     std::string tdir = themesDir();
+    std::string fdir = fontsDir();
     float h = pad + u * 1.7f + fh + u * 0.6f + bh + u * 0.6f + bookHint.size() * lh + u * 0.4f + bh + u * 1.0f
             + u * 1.7f + themeHint.size() * lh + lh + u * 0.5f + bh + u * 0.5f + nerr * lh + u * 1.0f
+            + u * 1.7f + fontHint.size() * lh + lh + lh + u * 0.5f + bh + u * 1.0f
             + u * 1.7f + bh + u * 0.5f + resetHint.size() * lh + u * 1.0f
             + u * 1.7f + diagHint.size() * lh + lh + u * 0.5f + bh + pad;
     Rectangle r = beginPanel(P_SET, pw, h);
@@ -3304,6 +3363,20 @@ void panelSettings() {
     y += bh + u * 0.5f;
     for (size_t i = 0; i < nerr; ++i) { label(fit(themeErrors[i], iw, 0, sp), x, y, lh, 0, sp, Color{200, 70, 60, 255}); y += lh; }
     y += u * 1.0f;
+
+    section("FONTS", x, y);
+    y += u * 1.7f;
+    for (auto& l : fontHint) { label(l, x, y, lh, 0, sp, t.dim); y += lh; }
+    label(fitTail(fdir.empty() ? "(no settings folder)" : fdir, iw, 0, sp), x, y, lh, 0, sp, t.fg);
+    y += lh;
+    label(std::to_string(fontlib::packedFontCount()) + " font files found in epubr's font folders", x, y, lh, 0, sp, t.dim);
+    y += lh + u * 0.5f;
+    {
+        float g = u * 0.5f, w2 = (iw - g) / 2;
+        if (btnO(Rectangle{x, y, w2, bh}, "Open fonts folder")) defer([] { openFontsFolder(); });
+        if (btnO(Rectangle{x + w2 + g, y, w2, bh}, "Reload fonts")) defer([] { loadFontFolders(); fontlib::rescanSystem(); refontBook(); toast("Fonts reloaded"); A.dirty = true; });
+    }
+    y += bh + u * 1.0f;
 
     section("LIBRARY", x, y);
     y += u * 1.7f;
@@ -3733,6 +3806,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     loadThemes();
+    loadFontFolders();
     loadState();
     elog::info("epubr started | " +
 #ifdef _WIN32
@@ -3828,7 +3902,7 @@ int main(int argc, char** argv) {
         pumpMissScan();
         {  // new files in the Books folder: look again when the window comes back into focus
             bool f = IsWindowFocused();
-            if (f && !hadFocus) { loadThemes(); A.dirty = true; startMissScan(); if (!A.book) autoScan(); }  // pick up edited theme files and new books
+            if (f && !hadFocus) { loadThemes(); if (fontlib::refreshPackedIfChanged()) refontBook(); A.dirty = true; startMissScan(); if (!A.book) autoScan(); }  // pick up edited theme files and new books
             hadFocus = f;
         }
 

@@ -7,7 +7,9 @@
 
 namespace bookfonts {
 // Makes env report the book's @font-face rules to fonts and resolve CSS font-family names against what it loaded.
-// book and enabled must outlive the parseChapter call that uses env. While *enabled is false no embedded font is
-// loaded or used and every run keeps the reader's own serif/sans.
-void attach(DocEnv& env, Epub* book, Fonts& fonts, const bool* enabled);
+// book and the flags must outlive the parseChapter call that uses env. While *enabled is false no book font of any
+// kind is used and every run keeps the reader's own serif/sans.
+// A family the book asks for but does not embed is looked up, in this order, among the fonts installed on the computer
+// (*useSystem) and then epubr's own font folders (*usePacked, see fontlib.h). Null flags mean off.
+void attach(DocEnv& env, Epub* book, Fonts& fonts, const bool* enabled, const bool* useSystem = nullptr, const bool* usePacked = nullptr);
 }

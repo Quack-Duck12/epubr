@@ -277,13 +277,14 @@ bool Fonts::addBookFace(const BookFaceSpec& spec, std::vector<unsigned char>&& r
     uint64_t h = fnv(data);
     std::shared_ptr<Face> face;
     auto& same = bookByHash[h];
-    for (auto& f : same) if (f->data == data) { face = f; break; }
+    for (auto& f : same) if (f->ttc == spec.ttcIndex && f->data == data) { face = f; break; }
     int uid = -1;
     if (!face) {
         face = std::make_shared<Face>();
         face->data = std::move(data);
         if (face->data.size() < 16) { err = "file too small to be a font"; return false; }
-        int off = stbtt_GetFontOffsetForIndex(face->data.data(), 0);
+        int off = stbtt_GetFontOffsetForIndex(face->data.data(), spec.ttcIndex);
+        face->ttc = spec.ttcIndex;
         if (off < 0) { err = "not a usable TrueType/OpenType font"; return false; }
         if (!sfntSane(face->data, (size_t)off, err)) return false;
         face->ok = stbtt_InitFont(&face->info, face->data.data(), off) != 0;

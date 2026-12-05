@@ -27,6 +27,7 @@ struct Face {
     std::vector<unsigned char> data;
     stbtt_fontinfo info;
     bool ok = false;
+    int ttc = 0;   // which font of a .ttc collection this face is
 };
 struct Family { Face f[4]; };  // index: bit0 bold, bit1 italic
 
@@ -36,6 +37,7 @@ struct BookFaceSpec {
     int wlo = 400, whi = 400;    // font-weight (a range for variable fonts)
     bool italic = false;
     std::string key;             // identity of the declaration, so a face is only loaded once
+    int ttcIndex = 0;            // font number inside a .ttc/.otc collection
 };
 
 // Turns raw font file bytes into a TrueType/OpenType (sfnt) buffer stb_truetype can read: plain TTF/OTF/TTC pass

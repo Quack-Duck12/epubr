@@ -31,6 +31,7 @@
     <Feature Id="Main" Title="epubr" Level="1">
       <ComponentGroupRef Id="ApplicationFiles" />
       <ComponentGroupRef Id="BundledThemes" />
+      <ComponentGroupRef Id="BundledFonts" />
       <ComponentGroupRef Id="Shortcuts" />
       <ComponentGroupRef Id="FileAssociation" />
     </Feature>
@@ -41,6 +42,7 @@
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="epubr">
         <Directory Id="THEMESFOLDER" Name="themes" />
+        <Directory Id="FONTSFOLDER" Name="fonts" />
       </Directory>
     </StandardDirectory>
 
@@ -120,6 +122,21 @@
       </Component>
       <Component Id="Theme16" Guid="*">
         <File Source="dist\epubr\themes\16-ayu-dark.theme" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="BundledFonts" Directory="FONTSFOLDER">
+      <Component Id="FontComicReliefRegular" Guid="*">
+        <File Source="dist\epubr\fonts\ComicRelief-Regular.ttf" KeyPath="yes" />
+      </Component>
+      <Component Id="FontComicReliefBold" Guid="*">
+        <File Source="dist\epubr\fonts\ComicRelief-Bold.ttf" KeyPath="yes" />
+      </Component>
+      <Component Id="FontLicenseOfl" Guid="*">
+        <File Source="dist\epubr\fonts\OFL.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="FontFolderReadme" Guid="*">
+        <File Source="dist\epubr\fonts\README.txt" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 

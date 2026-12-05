@@ -59,8 +59,9 @@ if (Test-Path $ThemesDir -PathType Container) {
     Copy-Item $ThemesDir (Join-Path $StageDir 'themes') -Recurse
 }
 
-# Include optional bundled fonts if the project has them.
-$FontsDir = Join-Path $ProjectRoot 'fonts'
+# Bundled fonts (read by the program from a fonts folder next to epubr.exe; assets\fonts holds Comic Relief and a README).
+# Package.wxs lists these files one by one: add a Component there for every font file you add to assets\fonts.
+$FontsDir = Join-Path $ProjectRoot 'assets\fonts'
 if (Test-Path $FontsDir -PathType Container) {
     Copy-Item $FontsDir (Join-Path $StageDir 'fonts') -Recurse
 }

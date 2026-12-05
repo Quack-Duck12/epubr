@@ -2,7 +2,9 @@
 #include <cctype>
 #include <cstring>
 #include <functional>
+#include "fontlib.h"
 #include "log.h"
+#include "pathutil.h"
 
 namespace bookfonts {
 namespace {
@@ -48,13 +50,52 @@ void registerFace(const FontFaceDecl& d, Epub& book, Fonts& fonts) {
     elog::warnOnce("bookfont:" + key, "Embedded font \"" + d.family + "\" not used: " + (why.empty() ? std::string("no usable source") : why));
 }
 
+// A family the book does not embed: ask the computer, then epubr's font folders. Looked up once per book (the answer,
+// found or not, is remembered in the Fonts registry), and the faces found are registered like embedded ones.
+int resolveExternal(const std::string& name, Fonts& fonts, bool sys, bool packed) {
+    std::string mark = "extfam|" + name;
+    if (fonts.hasBookFace(mark)) return fonts.bookFamily(name);
+    fonts.noteBookFaceFailed(mark);
+    std::string matched;
+    bool fromSys = false;
+    std::vector<fontlib::Face> faces = fontlib::find(name, sys, packed, &matched, &fromSys);
+    if (faces.empty()) return 0;
+    int loaded = 0;
+    for (const fontlib::Face& f : faces) {
+        std::string key = "ext|" + name + "|" + f.path + "|" + std::to_string(f.ttcIndex);
+        if (fonts.hasBookFace(key)) continue;
+        std::string err;
+        long long sz = pu::fileSize(f.path);
+        FILE* fp = (sz > 0 && sz <= 64ll * 1024 * 1024) ? pu::fopenRead(f.path) : nullptr;
+        if (!fp) { fonts.noteBookFaceFailed(key); continue; }
+        std::vector<unsigned char> bytes((size_t)sz);
+        size_t got = fread(bytes.data(), 1, bytes.size(), fp);
+        fclose(fp);
+        if (got != bytes.size()) { fonts.noteBookFaceFailed(key); continue; }
+        BookFaceSpec spec{name, f.weight, f.weight, f.italic, key, f.ttcIndex};
+        if (fonts.addBookFace(spec, std::move(bytes), err)) ++loaded;
+        else elog::warnOnce("extfont:" + key, "Font file " + f.path + " not used: " + err);
+    }
+    if (loaded)
+        elog::warnOnce("extfam:" + name + (fromSys ? "|s" : "|p"),
+                       "Font \"" + name + "\" is not in the book: using " + (matched == name ? std::string("the") : "\"" + matched + "\", a substitute from the") +
+                       (fromSys ? " installed fonts" : " epubr font folders"));
+    return fonts.bookFamily(name);
+}
+
 }  // namespace
 
-void attach(DocEnv& env, Epub* book, Fonts& fonts, const bool* enabled) {
+void attach(DocEnv& env, Epub* book, Fonts& fonts, const bool* enabled, const bool* useSystem, const bool* usePacked) {
     env.fontFace = [book, &fonts, enabled](const FontFaceDecl& d) {
         if (book && enabled && *enabled) registerFace(d, *book, fonts);
     };
-    env.fontFamily = [&fonts, enabled](const std::string& name) { return enabled && *enabled ? fonts.bookFamily(name) : 0; };
+    env.fontFamily = [&fonts, enabled, useSystem, usePacked](const std::string& name) {
+        if (!enabled || !*enabled) return 0;
+        int id = fonts.bookFamily(name);
+        if (id > 0) return id;
+        bool sys = useSystem && *useSystem, pk = usePacked && *usePacked;
+        return (sys || pk) ? resolveExternal(name, fonts, sys, pk) : 0;
+    };
 }
 
 }  // namespace bookfonts
