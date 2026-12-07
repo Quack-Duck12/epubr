@@ -309,6 +309,14 @@ bool Fonts::addBookFace(const BookFaceSpec& spec, std::vector<unsigned char>&& r
     return true;
 }
 
+std::vector<Fonts::BookFamInfo> Fonts::bookFamilies() const {
+    std::vector<BookFamInfo> v;
+    for (auto& f : book) v.push_back(BookFamInfo{f.name, f.e.size(), f.requests, f.runs});
+    return v;
+}
+size_t Fonts::noteBookRequest(int id) { return (id >= 1 && id <= (int)book.size()) ? ++book[id - 1].requests : 0; }
+void Fonts::noteBookRuns(int id, size_t n) { if (id >= 1 && id <= (int)book.size()) book[id - 1].runs += n; }
+
 int Fonts::bookFamily(const std::string& lowerName) const {
     for (size_t i = 0; i < book.size(); ++i) if (book[i].name == lowerName) return (int)i + 1;
     return 0;

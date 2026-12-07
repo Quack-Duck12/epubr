@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 #include "pathutil.h"
+#include "log.h"
 
 namespace fontlib {
 namespace {
@@ -215,7 +216,7 @@ bool readFont(FILE* f, long long base, Entry& e) {
 }
 
 bool isFontExt(const fs::path& p) {
-    std::string x = lower(p.extension().string());
+    std::string x = lower(pu::toUtf8(p.extension()));
     return x == ".ttf" || x == ".otf" || x == ".ttc" || x == ".otc";
 }
 
@@ -286,6 +287,7 @@ std::vector<std::string> systemDirs() {
 // Folder listing + sizes + times: cheap to compute, changes when a font or aliases.txt is added, removed or replaced.
 std::string packSignature() {
     std::string sig;
+    try {
     for (auto& d : g_packDirs) {
         std::error_code ec;
         fs::path root = pu::toPath(d);
@@ -295,12 +297,15 @@ std::string packSignature() {
         size_t n = 0;
         for (; !ec && it != end && n < MAX_FILES; it.increment(ec)) {
             if (!it->is_regular_file(ec)) continue;
-            std::string name = lower(it->path().filename().string());
+            std::string name = lower(pu::toUtf8(it->path().filename()));
             if (!isFontExt(it->path()) && name != "aliases.txt") continue;
             ++n;
             sig += name + ":" + std::to_string((unsigned long long)it->file_size(ec)) + ":" +
                    std::to_string((long long)it->last_write_time(ec).time_since_epoch().count()) + ";";
         }
+    }
+    } catch (const std::exception& ex) {
+        elog::warnOnce("fontsig", std::string("Could not list the font folders for changes: ") + ex.what());
     }
     return sig;
 }

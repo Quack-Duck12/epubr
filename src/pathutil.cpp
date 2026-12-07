@@ -1,4 +1,5 @@
 #include "pathutil.h"
+#include <chrono>
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -6,6 +7,7 @@
 #include "log.h"
 #ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -97,6 +99,19 @@ long long fileSize(const std::string& utf8) {
     return ec ? 0 : (long long)n;
 }
 
+bool fileStat(const std::string& utf8, long long& size, long long& mtimeSeconds) {
+    std::error_code ec;
+    fs::path p = toPath(utf8);
+    if (!fs::is_regular_file(p, ec) || ec) return false;
+    auto n = fs::file_size(p, ec);
+    if (ec) return false;
+    auto t = fs::last_write_time(p, ec);
+    if (ec) return false;
+    size = (long long)n;
+    mtimeSeconds = (long long)std::chrono::duration_cast<std::chrono::seconds>(t.time_since_epoch()).count();
+    return true;
+}
+
 std::string absolute(const std::string& utf8) {
     std::error_code ec;
     fs::path p = toPath(utf8);
@@ -182,6 +197,25 @@ std::string getenvUtf8(const char* name) {
     const char* v = getenv(name);
     return v ? std::string(v) : std::string();
 #endif
+}
+
+std::vector<std::string> commandLineArgs(int argc, char** argv, bool* converted) {
+    std::vector<std::string> out;
+    if (converted) *converted = false;
+#ifdef _WIN32
+    int n = 0;
+    LPWSTR* w = CommandLineToArgvW(GetCommandLineW(), &n);
+    if (w && n > 0) {
+        for (int i = 0; i < n; ++i) out.push_back(narrow(std::wstring(w[i])));
+        LocalFree(w);
+        if (converted) *converted = true;
+        return out;
+    }
+    if (w) LocalFree(w);
+    elog::warn("Could not read the wide command line: file names with characters outside the ANSI code page may be damaged");
+#endif
+    for (int i = 0; i < argc; ++i) out.push_back(argv[i] ? argv[i] : "");
+    return out;
 }
 
 std::string exeDir() {

@@ -4,6 +4,7 @@
 #include <unordered_map>
 #include "xml.h"
 #include "pathutil.h"
+#include "log.h"
 
 namespace {
 const char* ALG_IDPF = "http://www.idpf.org/2008/embedding";
@@ -141,14 +142,21 @@ int Epub::spineIndex(const std::string& path) const {
 }
 
 bool Epub::load(const char* path, std::string& err, bool metaOnly) {
+    // a library scan opens hundreds of books for their metadata only: that is routine, so it stays at DEBUG
+    elog::Op op(metaOnly ? "read EPUB metadata" : "open EPUB", std::string("path=") + path, metaOnly);
     fp_ = pu::fopenRead(path, &detail);
-    if (!fp_) { err = "Cannot open file"; return false; }
+    if (!fp_) { err = "Cannot open file"; op.fail("cannot open the file: " + (detail.empty() ? std::string("unknown reason") : detail)); return false; }
     memset(&zip_, 0, sizeof zip_);
-    if (!mz_zip_reader_init_cfile(&zip_, fp_, 0, 0)) { err = "Not a valid EPUB (zip) file"; return false; }
+    if (!mz_zip_reader_init_cfile(&zip_, fp_, 0, 0)) {
+        err = "Not a valid EPUB (zip) file";
+        op.fail(std::string("not a readable zip archive (") + mz_zip_get_error_string(mz_zip_get_last_error(&zip_)) + ")");
+        return false;
+    }
     open_ = true;
+    op.debug("zip archive opened: " + std::to_string(mz_zip_reader_get_num_files(&zip_)) + " entries");
 
     std::string cont;
-    if (!read("META-INF/container.xml", cont)) { err = "Missing META-INF/container.xml"; return false; }
+    if (!read("META-INF/container.xml", cont)) { err = "Missing META-INF/container.xml"; op.fail("META-INF/container.xml is not in the archive"); return false; }
     std::string opfPath;
     {
         Lexer lx(cont); Tok t;
@@ -157,9 +165,10 @@ bool Epub::load(const char* path, std::string& err, bool metaOnly) {
                 if (auto* a = t.get("full-path")) { opfPath = *a; break; }
             }
     }
-    if (opfPath.empty()) { err = "No package document"; return false; }
+    if (opfPath.empty()) { err = "No package document"; op.fail("container.xml has no <rootfile full-path=...>"); return false; }
     std::string opfDir = dirOf(opfPath), opf;
-    if (!read(opfPath, opf)) { err = "Cannot read package document"; return false; }
+    if (!read(opfPath, opf)) { err = "Cannot read package document"; op.fail("package document \"" + opfPath + "\" named by container.xml is not in the archive"); return false; }
+    op.debug("package document: " + opfPath + " (" + std::to_string(opf.size()) + " bytes)");
 
     struct Item { std::string href, props; };
     std::unordered_map<std::string, Item> manifest;
@@ -240,26 +249,44 @@ bool Epub::load(const char* path, std::string& err, bool metaOnly) {
                 if ((ends(".jpg") || ends(".jpeg") || ends(".png")) && id.find("cover") != std::string::npos) { coverPath = kv.second.href; break; }
             }
     }
-    if (metaOnly) { if (title.empty()) title = "Untitled"; return true; }
-    parseEncryption();
+    op.debug("package: " + std::to_string(manifest.size()) + " manifest item(s), " + std::to_string(ids.size()) + " spine itemref(s), " +
+             std::to_string(fontFiles.size()) + " font file(s), " + std::to_string(idents_.size()) + " dc:identifier(s), unique-identifier=\"" + uniqueId_ + "\"");
+    if (title.empty()) { elog::warn("Package \"" + opfPath + "\" has no dc:title: the book will be called \"Untitled\""); }
+    if (!metaOnly) parseEncryption();
 
+    int skipped = 0;
     for (auto& id : ids) {
         auto it = manifest.find(id);
-        if (it == manifest.end()) continue;
+        if (it == manifest.end()) { ++skipped; elog::warn("Spine item idref=\"" + id + "\" is not in the manifest: skipped"); continue; }
         int idx = mz_zip_reader_locate_file(&zip_, it->second.href.c_str(), nullptr, 0);
-        if (idx < 0) continue;
+        if (idx < 0) { ++skipped; elog::warn("Spine item \"" + it->second.href + "\" (idref=\"" + id + "\") is not in the archive: skipped"); continue; }
         mz_zip_archive_file_stat st;
-        if (!mz_zip_reader_file_stat(&zip_, (mz_uint)idx, &st)) continue;
+        if (!mz_zip_reader_file_stat(&zip_, (mz_uint)idx, &st)) { ++skipped; elog::warn("Spine item \"" + it->second.href + "\": cannot read its zip entry: skipped"); continue; }
         spine.push_back(it->second.href);
         sizes.push_back((double)st.m_uncomp_size + 1.0);
+        csizes.push_back((double)st.m_comp_size);
     }
-    if (spine.empty()) { err = "Book has no readable content"; return false; }
+    if (spine.empty()) { err = "Book has no readable content"; op.fail("none of the " + std::to_string(ids.size()) + " spine item(s) could be found in the archive"); return false; }
 
-    if (!tocId.empty() && manifest.count(tocId)) parseNcx(manifest[tocId].href, ids);
-    if (toc.empty() && !navPath.empty()) parseNav(navPath);
-    if (toc.empty())
+    if (metaOnly) {   // a library scan: the chapter list and sizes are enough (they give the page count), no table of contents
+        if (title.empty()) title = "Untitled";
+        op.done("title=\"" + title + "\" spine=" + std::to_string(spine.size()) + (skipped ? " (" + std::to_string(skipped) + " skipped)" : std::string()));
+        return true;
+    }
+    const char* tocFrom = "none";
+    if (!tocId.empty() && manifest.count(tocId)) { parseNcx(manifest[tocId].href, ids); if (!toc.empty()) tocFrom = "NCX"; }
+    else if (!tocId.empty()) elog::warn("Spine toc=\"" + tocId + "\" is not in the manifest: no NCX table of contents");
+    if (toc.empty() && !navPath.empty()) { parseNav(navPath); if (!toc.empty()) tocFrom = "nav document"; }
+    if (toc.empty()) {
+        elog::warn("The book has no usable table of contents (NCX " + std::string(tocId.empty() ? "absent" : "unusable") + ", nav document " + (navPath.empty() ? "absent" : "unusable") +
+                   "): using one numbered entry per spine item");
         for (size_t i = 0; i < spine.size(); ++i) toc.push_back({"Section " + std::to_string(i + 1), (int)i, "", 0});
+        tocFrom = "generated";
+    }
     if (title.empty()) title = "Untitled";
+    if (coverPath.empty()) elog::debug("No cover image found in the manifest");
+    op.done("title=\"" + title + "\" spine=" + std::to_string(spine.size()) + (skipped ? " (" + std::to_string(skipped) + " skipped)" : std::string()) +
+            " toc=" + std::to_string(toc.size()) + " from " + tocFrom + " fonts=" + std::to_string(fontFiles.size()) + " obfuscated/encrypted=" + std::to_string(enc_.size()));
     return true;
 }
 
@@ -323,24 +350,68 @@ void Epub::parseNav(const std::string& path) {
 // META-INF/encryption.xml lists resources whose bytes are not stored as is. Two schemes only scramble the first bytes
 // of a font so that other software does not pick it up (IDPF "font mangling" and Adobe's variant); anything else
 // listed there is real encryption (DRM), which this reader cannot open.
+static std::string algName(int alg, const std::string& uri) {
+    if (alg == 1) return "IDPF obfuscation";
+    if (alg == 2) return "Adobe obfuscation";
+    return "unsupported algorithm " + (uri.empty() ? std::string("(none given)") : uri);
+}
+
+static std::string idLabel(const std::string& id) {   // enough of an identifier to tell books apart, not all of it
+    std::string t;
+    for (char c : id) if (c != ' ' && c != '\n' && c != '\r' && c != '\t') t += c;
+    return t.size() > 22 ? t.substr(0, 22) + "..." : t;
+}
+
+// META-INF/encryption.xml: which resources are obfuscated (fonts) or encrypted (DRM), and how.
 void Epub::parseEncryption() {
     enc_.clear();
+    encUri_.clear();
     std::string xml;
-    if (!read("META-INF/encryption.xml", xml)) return;
+    if (!read("META-INF/encryption.xml", xml)) { elog::debug("No META-INF/encryption.xml: no obfuscated or encrypted resources"); return; }
     Lexer lx(xml);
     Tok t;
-    int alg = 0;
+    int alg = 0, blocks = 0;
+    std::string uri;
     while (lx.next(t)) {
         if (t.type != Tok::OPEN) continue;
-        if (t.name == "encrypteddata") alg = 0;
+        if (t.name == "encrypteddata") { alg = 0; uri.clear(); ++blocks; }
         else if (t.name == "encryptionmethod") {
             auto* a = t.get("algorithm");
+            uri = a ? *a : std::string();
             alg = !a ? 3 : (*a == ALG_IDPF ? 1 : (*a == ALG_ADOBE ? 2 : 3));
         } else if (t.name == "cipherreference") {
-            if (auto* u = t.get("uri")) enc_[resolvePath("", *u)] = alg ? alg : 3;
+            if (auto* u = t.get("uri")) {
+                std::string p = resolvePath("", *u);
+                enc_[p] = alg ? alg : 3;
+                encUri_[p] = uri;
+                if (!alg) elog::warn("encryption.xml: \"" + p + "\" has no EncryptionMethod before its CipherReference: treated as unsupported");
+            } else elog::warn("encryption.xml: a CipherReference has no URI attribute: ignored");
             alg = 0;
         }
     }
+    int n1 = 0, n2 = 0, n3 = 0;
+    for (auto& e : enc_) { (e.second == 1 ? n1 : e.second == 2 ? n2 : n3)++; }
+    if (enc_.empty()) {
+        elog::warn("META-INF/encryption.xml is present (" + std::to_string(xml.size()) + " bytes, " + std::to_string(blocks) + " EncryptedData block(s)) but lists no resources: fonts will be read as plain files");
+        return;
+    }
+    elog::info("encryption.xml: " + std::to_string(enc_.size()) + " resource(s): " + std::to_string(n2) + " Adobe-obfuscated, " + std::to_string(n1) + " IDPF-obfuscated, " +
+               std::to_string(n3) + " other (DRM or unknown)");
+    for (auto& e : enc_) {
+        bool inZip = mz_zip_reader_locate_file(&zip_, e.first.c_str(), nullptr, 0) >= 0;
+        elog::debug("encryption.xml: \"" + e.first + "\" -> " + algName(e.second, encUri_[e.first]) + (inZip ? "" : " (NOT in the archive)"));
+        if (!inZip) elog::warn("encryption.xml lists \"" + e.first + "\" but the archive has no such entry (check the path and its letter case)");
+        if (e.second == 3) elog::warn("encryption.xml: \"" + e.first + "\" uses " + algName(3, encUri_[e.first]) + ": it cannot be read");
+    }
+}
+
+// the zip path in enc_ for a path asked for (exact, else ignoring letter case), or ""
+std::string Epub::encKey(const std::string& path) const {
+    if (enc_.count(path)) return path;
+    auto low = [](std::string v) { for (auto& c : v) c = (char)tolower((unsigned char)c); return v; };
+    std::string lp = low(path);
+    for (auto& e : enc_) if (low(e.first) == lp) return e.first;
+    return "";
 }
 
 std::string Epub::findFont(const std::string& path) const {
@@ -357,38 +428,64 @@ std::string Epub::findFont(const std::string& path) const {
 }
 
 bool Epub::readFont(const std::string& path, std::string& out, std::string& err) {
-    if (!read(path, out)) { err = "the font file is not in the book"; return false; }
-    auto it = enc_.find(path);
-    if (it == enc_.end()) return true;
-    if (it->second == 3) { err = "the font is encrypted (DRM), not just obfuscated"; return false; }
-    // the key comes from the package's unique identifier; a book that names the wrong one still works if another
-    // identifier restores a valid font header
-    std::vector<std::string> idents;
-    for (auto& p : idents_) if (!uniqueId_.empty() && p.first == uniqueId_) idents.push_back(p.second);
-    for (auto& p : idents_) if (uniqueId_.empty() || p.first != uniqueId_) idents.push_back(p.second);
-    for (const std::string& id : idents) {
-        std::string d = out;
-        if (it->second == 1) {  // IDPF: SHA-1 of the identifier without white space, first 1040 bytes
+    if (!read(path, out)) { err = "the font file \"" + path + "\" is not in the book"; return false; }
+    std::string ek = encKey(path);
+    if (ek.empty()) {
+        if (!fontMagic(out)) elog::debug("Font \"" + path + "\": not listed in encryption.xml and has no TrueType/OpenType header (" + std::to_string(out.size()) + " bytes)");
+        else elog::debug("Font \"" + path + "\": plain, not obfuscated (" + std::to_string(out.size()) + " bytes)");
+        return true;
+    }
+    if (ek != path) elog::warn("Font \"" + path + "\" is listed in encryption.xml as \"" + ek + "\" (different letter case): matched anyway");
+    int alg = enc_[ek];
+    if (alg == 3) { err = "the font is encrypted (DRM), not just obfuscated: " + algName(3, encUri_[ek]); return false; }
+
+    // The key comes from the package's unique identifier: package@unique-identifier names the dc:identifier whose text
+    // is used. A book that names the wrong one (or none) can still work if another identifier restores a valid font
+    // header; that is a fallback, so it is reported.
+    std::vector<std::pair<std::string, std::string>> idents;   // (label, text)
+    bool resolved = false;
+    for (auto& p : idents_) if (!uniqueId_.empty() && p.first == uniqueId_) { idents.emplace_back("unique-identifier \"" + uniqueId_ + "\"", p.second); resolved = true; }
+    if (uniqueId_.empty()) elog::warnOnce("uid-missing:" + std::to_string((size_t)this), "Package has no unique-identifier attribute: trying every dc:identifier as the font key");
+    else if (!resolved) elog::warnOnce("uid-unmatched:" + uniqueId_, "package unique-identifier=\"" + uniqueId_ + "\" matches no dc:identifier id: trying every dc:identifier as the font key");
+    size_t primary = idents.size();
+    for (auto& p : idents_) if (uniqueId_.empty() || p.first != uniqueId_) idents.emplace_back("other dc:identifier" + (p.first.empty() ? std::string() : " id=\"" + p.first + "\""), p.second);
+    elog::debug("Font \"" + path + "\": restoring (" + algName(alg, "") + "), " + std::to_string(idents.size()) + " candidate identifier(s), first: " + (idents.empty() ? std::string("none") : idents[0].first + " = " + idLabel(idents[0].second)));
+
+    for (size_t k = 0; k < idents.size(); ++k) {
+        const std::string& id = idents[k].second;
+        bool ok = false;
+        std::string x;
+        if (alg == 1) {  // IDPF: SHA-1 of the identifier without white space, first 1040 bytes
             std::vector<std::string> variants;
             std::string s;
             for (char c : id) if (c != ' ' && c != '\t' && c != '\r' && c != '\n') s += c;
             variants.push_back(s);
             if (s.compare(0, 9, "urn:uuid:") == 0) variants.push_back(s.substr(9));
-            for (auto& v : variants) {
+            for (size_t vi = 0; vi < variants.size() && !ok; ++vi) {
                 unsigned char key[20];
-                sha1(v, key);
-                std::string x = out;
+                sha1(variants[vi], key);
+                x = out;
                 xorPrefix(x, key, 20, 1040);
-                if (fontMagic(x)) { out.swap(x); return true; }
+                ok = fontMagic(x);
+                if (ok && vi > 0) elog::warn("Font \"" + path + "\": restored only with the identifier minus its \"urn:uuid:\" prefix (not what the specification says)");
             }
         } else {        // Adobe: the 16 bytes of the identifier's UUID, first 1024 bytes
             unsigned char key[16];
-            if (!uuidKey(id, key)) continue;
-            xorPrefix(d, key, 16, 1024);
-            if (fontMagic(d)) { out.swap(d); return true; }
+            if (!uuidKey(id, key)) { elog::debug("Font \"" + path + "\": " + idents[k].first + " = " + idLabel(id) + " is not a UUID, so it cannot be an Adobe key"); continue; }
+            x = out;
+            xorPrefix(x, key, 16, 1024);
+            ok = fontMagic(x);
         }
+        if (ok) {
+            out.swap(x);
+            if (k < primary) elog::info("Font \"" + path + "\" restored: " + algName(alg, "") + ", key from " + idents[k].first + " = " + idLabel(id) + ", " + std::to_string(out.size()) + " bytes");
+            else elog::warn("Font \"" + path + "\" restored with " + idents[k].first + " = " + idLabel(id) + ", not the package's unique-identifier: the book's metadata is inconsistent");
+            return true;
+        }
+        elog::debug("Font \"" + path + "\": " + idents[k].first + " = " + idLabel(id) + " did not produce a valid font header");
     }
-    if (fontMagic(out)) return true;  // listed, but stored plain
-    err = "the obfuscated font could not be restored (no identifier produced a valid font)";
+    if (fontMagic(out)) { elog::warn("Font \"" + path + "\" is listed as obfuscated but already has a valid header: used as stored"); return true; }
+    err = "the " + algName(alg, "") + " font could not be restored: " + (idents.empty() ? std::string("the book has no dc:identifier to take the key from")
+                                                                                   : "none of the " + std::to_string(idents.size()) + " dc:identifier(s) produced a valid font header (package unique-identifier=\"" + uniqueId_ + "\")");
     return false;
 }

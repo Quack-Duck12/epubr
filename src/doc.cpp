@@ -89,6 +89,7 @@ bool isGenericFamily(const std::string& n) {
 uint16_t resolveFamilyList(DocEnv& env, const std::string& list) {
     if (!env.fontFamily) return 0;
     size_t i = 0;
+    int tried = 0;   // named (non-generic) fonts that could not be used
     while (i < list.size()) {
         std::string name;
         bool quoted = false;
@@ -104,10 +105,12 @@ uint16_t resolveFamilyList(DocEnv& env, const std::string& list) {
         i = j + 1;
         name = normalizeFamily(name);
         if (name.empty()) continue;
-        if (!quoted && isGenericFamily(name)) return 0;
+        if (!quoted && isGenericFamily(name)) { if (tried && env.fontFallback) env.fontFallback(list); return 0; }
         int id = env.fontFamily(name);
         if (id > 0 && id < 65536) return (uint16_t)id;
+        ++tried;
     }
+    if (tried && env.fontFallback) env.fontFallback(list);
     return 0;
 }
 
@@ -516,8 +519,8 @@ std::string expandImports(const std::string& css, const std::string& dir, DocEnv
                 size_t sl = path.rfind('/');
                 out += expandImports(data, sl == std::string::npos ? "" : path.substr(0, sl), env, depth + 1, ff);
                 out += '\n';
-            }
-        }
+            } else elog::warnOnce("css-import:" + path, "@import \"" + href + "\" (" + path + ") is not in the book: its rules are skipped");
+        } else if (!href.empty() && depth >= 3) elog::warnOnce("css-importdepth:" + href, "@import \"" + href + "\" is nested more than 3 levels deep: skipped");
         i = semi + 1;
     }
     return out;
@@ -682,7 +685,8 @@ bool parseLineHeight(const std::string& in, float scale, float& out) {
 
 void applyDecl(Style& s, float parentScale, const Decl& d, DocEnv& env) {
     const std::string& v = d.val;
-    if (v == "inherit" || v == "initial" || v == "unset" || v == "revert") return;
+    if (v == "initial" && d.prop == P_FONT_FAMILY) { s.fam = 0; return; }   // back to the reader's own font, an embedded one included
+    if (v == "inherit" || v == "initial" || v == "unset" || v == "revert") return;   // everything else: the inherited value stays
     switch (d.prop) {
         case P_DISPLAY: {
             auto parts = splitValue(v);

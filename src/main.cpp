@@ -27,6 +27,9 @@
 #include "library.h"
 #include "bookfonts.h"
 #include "fontlib.h"
+#include "hash.h"
+#include "libhash.h"
+#include "pages.h"
 #include "db.h"
 #include "log.h"
 #include "pathutil.h"
@@ -74,6 +77,7 @@ struct App {
     int fontPt = 20, theme = 0, colIdx = 1;
     float spacing = 1.5f;
     bool smooth = true, pinBar = false;
+    bool debugLog = false;      // detailed (DEBUG) lines in the log
     int alignMode = 0;          // text alignment: 0 follow the book, 1 justify, 2 left
     int lineMode = 0;           // line spacing: 0 follow the book's line-height (spacing is the fallback), 1 always use spacing
     int dualMode = 2;  // 0 single page, 1 dual page, 2 auto (dual while fullscreen)
@@ -144,7 +148,16 @@ struct App {
     double coverT0 = 0, coverBudget = 0.008;
     bool coverPending = false;
     std::vector<std::string> importQ;
-    int importAdded = 0;
+    int importAdded = 0, importMoved = 0, importDup = 0;   // this import: new books, books found again at a new place, copies not added
+    pages::Model pageModel;               // the open book's layout-independent pages (pages.h)
+    bool hashScan = false;                // background pass that computes each book's SHA-256
+    bool pagesScan = false;               // background pass that fills in page and chapter totals of books never opened
+    size_t pagesCursor = 0;
+    size_t hashCursor = 0;
+    std::unique_ptr<hashing::FileHasher> hasher;
+    std::string hasherPath;
+    long long hasherSize = 0, hasherMtime = 0;
+    int hashedFirst = 0, hashedChanged = 0, hashFailed = 0;
     bool modalOn() const { return menuOn || editOn || linkOn || resetOn; }
 
     // settings
@@ -190,6 +203,8 @@ void setLeft(int idx) {
 }
 
 float progress();
+float chapterFrac();
+pages::Where bookWhere();
 int curPage();
 std::string chapterTitle();
 
@@ -356,7 +371,7 @@ void loadThemes() {
         Theme th;
         std::string err;
         bool hide = false;
-        if (!parseThemeFile(f, th, err, &hide)) { themeErrors.push_back(f.filename().u8string() + ": " + err); continue; }
+        if (!parseThemeFile(f, th, err, &hide)) { themeErrors.push_back(f.filename().u8string() + ": " + err); elog::warnOnce("theme:" + f.u8string() + err, "Theme file " + f.u8string() + " not used: " + err); continue; }
         if (hide) continue;
         if (th.name.empty()) {
             std::string st = f.stem().u8string();
@@ -369,7 +384,8 @@ void loadThemes() {
         for (auto& o : out) if (thLower(o.name) == thLower(th.name)) dup = true;
         if (!dup) out.push_back(th);
     }
-    if (out.empty()) { out.assign(BUILTIN_THEMES, BUILTIN_THEMES + 4); themeErrors.push_back("No usable theme files found; using the built-in themes"); }
+    if (out.empty()) { out.assign(BUILTIN_THEMES, BUILTIN_THEMES + 4); themeErrors.push_back("No usable theme files found; using the built-in themes"); elog::warnOnce("theme-none", "No usable theme files were found in the theme folders: the built-in themes are used [fallback]"); }
+    elog::debug("Themes loaded: " + std::to_string(out.size()) + " usable, " + std::to_string(themeErrors.size()) + " problem(s)");
     THEMES = out;
     int idx = themeIndex(cur);
     A.theme = idx >= 0 ? idx : std::clamp(A.theme, 0, (int)THEMES.size() - 1);
@@ -459,6 +475,7 @@ bool loadIniState(const std::string& path) {
     A.bookFonts = num("book_fonts", 1) != 0;
     A.sysFonts = num("system_fonts", 1) != 0;
     A.packFonts = num("packed_fonts", 1) != 0;
+    A.debugLog = num("debug_log", 0) != 0; elog::setDebug(A.debugLog);
     A.booksDirSetting = hexDecode(iniGet(ini, "settings", "books_dir"));
     A.scanSub = num("books_subfolders", 1) != 0;
     A.fonts.setSans(num("sans", 0) != 0);
@@ -504,6 +521,7 @@ std::map<std::string, std::string> settingsMap() {
     m["book_fonts"] = A.bookFonts ? "1" : "0";
     m["system_fonts"] = A.sysFonts ? "1" : "0";
     m["packed_fonts"] = A.packFonts ? "1" : "0";
+    m["debug_log"] = A.debugLog ? "1" : "0";
     m["books_dir"] = A.booksDirSetting;
     m["books_subfolders"] = A.scanSub ? "1" : "0";
     m["sans"] = A.fonts.isSans() ? "1" : "0";
@@ -528,6 +546,7 @@ void applySettings(const std::map<std::string, std::string>& m) {
     A.bookFonts = num("book_fonts", 1) != 0;
     A.sysFonts = num("system_fonts", 1) != 0;
     A.packFonts = num("packed_fonts", 1) != 0;
+    A.debugLog = num("debug_log", 0) != 0; elog::setDebug(A.debugLog);
     A.booksDirSetting = str("books_dir", "");
     A.scanSub = num("books_subfolders", 1) != 0;
     A.fonts.setSans(num("sans", 0) != 0);
@@ -542,8 +561,8 @@ void applySettings(const std::map<std::string, std::string>& m) {
 }
 std::string recSig(const Recent& e) {
     char b[200];
-    snprintf(b, sizeof b, "|%d|%.6f|%.6f|%.4f|%lld|%lld|%d|%d|", e.chap, e.frac, e.prog, e.seriesNo, e.last, e.added, e.totalPages, e.lastPage);
-    std::string s = e.path + "|" + e.title + b + e.cat + "|" + e.tags + "|" + e.series + "|";
+    snprintf(b, sizeof b, "|%d|%.6f|%.6f|%.4f|%lld|%lld|%d|%d|%d|%lld|%lld|", e.chap, e.frac, e.prog, e.seriesNo, e.last, e.added, e.totalPages, e.lastPage, e.totalChapters, e.fsize, e.fmtime);
+    std::string s = e.path + "|" + e.title + b + hashing::hex(e.hash) + "|" + e.cat + "|" + e.tags + "|" + e.series + "|";
     for (auto& a : e.authors) s += a + "\x1f";
     return s;
 }
@@ -713,7 +732,8 @@ void saveState() {
             e->added = e->last = (long long)time(nullptr);
         }
         e->title = A.book->title; e->chap = A.chap; e->frac = frac; e->prog = progress();
-        e->lastPage = curPage(); e->totalPages = pageCount();
+        pages::Where w = bookWhere();
+        e->lastPage = w.page; e->totalPages = w.totalPages; e->totalChapters = w.totalChapters;
         if (!A.book->authors.empty()) e->authors = A.book->authors;
     }
     db::Tx tx;
@@ -784,9 +804,10 @@ const Texture2D* imgTexture(const std::string& path) {
         if (A.book && A.book->read(path, data)) {
             if (const char* ext = imageInfo(data, w, h)) {
                 Image im = LoadImageFromMemory(ext, (const unsigned char*)data.data(), (int)data.size());
-                if (im.data) { t = LoadTextureFromImage(im); UnloadImage(im); SetTextureFilter(t, TEXTURE_FILTER_BILINEAR); }
-            }
-        }
+                if (im.data) { t = LoadTextureFromImage(im); UnloadImage(im); SetTextureFilter(t, TEXTURE_FILTER_BILINEAR); if (!t.id) elog::warnOnce("imgtex:" + path, "Image \"" + path + "\" decoded (" + std::to_string(im.width) + "x" + std::to_string(im.height) + ") but could not be uploaded to the graphics card: the image is left out"); }
+                else elog::warnOnce("imgdec:" + path, "Image \"" + path + "\" (" + std::to_string(data.size()) + " bytes, " + ext + ") could not be decoded: the image is left out");
+            } else elog::warnOnce("imgfmt:" + path, "Image \"" + path + "\" (" + std::to_string(data.size()) + " bytes) is not a format the reader can show (PNG, JPEG, GIF, BMP): the image is left out");
+        } else if (A.book) elog::warnOnce("imgmissing:" + path, "Image \"" + path + "\" is not in the book: the image is left out");
         it = A.imgTex.emplace(path, t).first;
     }
     return it->second.id ? &it->second : nullptr;
@@ -864,10 +885,16 @@ void closePanel() {
 
 void openChapter(int idx, float frac = 0, const std::string& frag = "", bool end = false) {
     if (!A.book) return;
+    int asked = idx;
     idx = std::clamp(idx, 0, (int)A.book->spine.size() - 1);
+    if (idx != asked) elog::warn("Chapter " + std::to_string(asked + 1) + " was asked for but the book has " + std::to_string(A.book->spine.size()) + " chapter(s): opening chapter " + std::to_string(idx + 1) + " instead [clamped]");
+    elog::Op op("open chapter", std::to_string(idx + 1) + "/" + std::to_string(A.book->spine.size()) + " \"" + A.book->spine[idx] + "\" frac=" + std::to_string(frac) + (frag.empty() ? std::string() : " fragment=#" + frag), true);
     A.chap = idx;
     std::string html;
-    A.book->read(A.book->spine[idx], html);
+    if (!A.book->read(A.book->spine[idx], html)) {
+        elog::error("Chapter " + std::to_string(idx + 1) + " \"" + A.book->spine[idx] + "\" could not be read from the archive (damaged zip entry?): showing an empty page");
+        toast("This chapter could not be read");
+    }
     size_t sl = A.book->spine[idx].rfind('/');
     if (!A.css) A.css = makeCssCache();
     DocEnv env;
@@ -877,13 +904,17 @@ void openChapter(int idx, float frac = 0, const std::string& frag = "", bool end
     bookfonts::attach(env, A.book.get(), A.fonts, &A.bookFonts, &A.sysFonts, &A.packFonts);
     try {
         parseChapter(html, sl == std::string::npos ? "" : A.book->spine[idx].substr(0, sl), A.doc, env);
+        bookfonts::noteChapter(A.fonts, A.doc, idx + 1, A.book->spine[idx]);
+        op.debug("parsed: " + std::to_string(A.doc.blocks.size()) + " blocks, " + std::to_string(A.doc.links.size()) + " links, " + std::to_string(A.doc.anchors.size()) + " anchors");
+        if (A.doc.blocks.empty() && html.size() > 200) op.warn("chapter markup is " + std::to_string(html.size()) + " bytes but produced no blocks: the page will be blank");
     } catch (const std::exception& ex) {
-        elog::error("Could not format chapter " + std::to_string(idx + 1) + " of \"" + A.book->title + "\": " + ex.what());
+        op.fail(std::string("could not format the chapter: ") + ex.what(), "showing an empty page");
         A.doc = Chapter();
         toast("This chapter could not be formatted");
     }
     clearImages();
     relayout(frac);
+    if (!frag.empty() && !A.doc.anchors.count(frag)) op.warn("link target #" + frag + " is not in this chapter: staying at the top");
     if (!frag.empty()) {
         auto it = A.doc.anchors.find(frag);
         if (it != A.doc.anchors.end() && it->second < (int)A.lay.blockY.size()) {
@@ -896,6 +927,7 @@ void openChapter(int idx, float frac = 0, const std::string& frag = "", bool end
         else A.scroll = A.target = A.maxScroll;
     }
     A.dirty = true;
+    op.done("height=" + std::to_string((int)A.lay.height) + "px, " + std::to_string(A.maxScroll > 0 ? 1 + (int)(A.lay.height / std::max(1.0f, A.maxScroll)) : 1) + " screen(s)");
 }
 
 void gotoChapter(int idx, bool end = false) {
@@ -904,11 +936,41 @@ void gotoChapter(int idx, bool end = false) {
     saveState();
 }
 
-bool openBook(const std::string& argPath) {
+bool openBookImpl(const std::string& argPath) {
     std::string path = pu::absolute(argPath);
+    elog::Op op("open book", "path=" + path);
     if (!pu::exists(path)) {  // a path saved in the wrong encoding by an older version: try its converted form
         std::string fixed = pu::repair(path);
-        if (fixed != path && pu::exists(fixed)) { elog::info("Opening a book through a converted path: " + pu::escapeBytes(path) + " -> " + fixed); path = fixed; }
+        if (fixed != path && pu::exists(fixed)) { op.warn("the saved path does not exist as stored; using its converted form " + pu::escapeBytes(path) + " -> " + fixed + " [fallback]"); path = fixed; }
+        else op.warn("the file does not exist at " + path + (fixed != path ? " nor as " + fixed : std::string()));
+    }
+    // Which book is this? A file already in the library keeps its record; a new path is matched by content (SHA-256),
+    // so a moved or renamed book continues where it was and a copy does not become a second record.
+    std::string digest;
+    long long fsz = 0, fmt = 0;
+    bool statOk = pu::fileStat(path, fsz, fmt);
+    {
+        Recent* known = findRecKey(path);
+        if (statOk && (!known || libhash::needsHash(*known, fsz, fmt))) {
+            std::string herr;
+            if (!hashing::sha256File(path, digest, herr)) { op.warn("could not compute the SHA-256 of the file: " + herr + " [continuing without a content hash]"); digest.clear(); }
+            else op.debug("SHA-256 " + hashing::shortId(digest) + " (" + std::to_string(fsz) + " bytes)");
+        }
+        if (!known && digest.size() == 32) {
+            libhash::Verdict v = libhash::classify(A.saved, path, digest, [](const std::string& q) { return pu::exists(q); }, [](const std::string& q) { return pu::key(q); });
+            if (v.kind == libhash::Kind::Relocated) {
+                op.info("this file is the library book \"" + v.match->title + "\" (SHA-256 " + hashing::shortId(digest) + ") that was at " + v.match->path + ": record moved here, position and bookmarks kept");
+                libhash::relocate(*v.match, path, fsz, fmt, &A.marks);
+                unignore(path);
+                markSave();
+            } else if (v.kind == libhash::Kind::Duplicate) {
+                op.info("this file is a copy of the library book \"" + v.match->title + "\" (SHA-256 " + hashing::shortId(digest) + ") at " + v.match->path + ": opening that one, no second record made");
+                toast("Same book as in your library: opened that copy");
+                path = v.match->path;
+                statOk = pu::fileStat(path, fsz, fmt);
+                digest = v.match->hash;
+            }
+        }
     }
     auto nb = std::make_unique<Epub>();
     std::string err;
@@ -919,8 +981,8 @@ bool openBook(const std::string& argPath) {
     if (!loaded) {
         std::string why;
         bool ex = pu::exists(path, &why);
-        elog::error("Cannot open book: " + err + " | path=" + path + " | bytes=" + pu::escapeBytes(path) + " | utf8=" + (pu::validUtf8(path) ? "valid" : "INVALID") +
-                    " | exists=" + (ex ? "yes" : "no (" + why + ")") + (nb->detail.empty() ? "" : " | " + nb->detail));
+        op.fail(err + " | path=" + path + " | bytes=" + pu::escapeBytes(path) + " | utf8=" + (pu::validUtf8(path) ? "valid" : "INVALID") +
+                " | exists=" + (ex ? "yes" : "no (" + why + ")") + (nb->detail.empty() ? "" : " | " + nb->detail), "book not opened");
         A.err = err + ": " + path;
         toast(err);
         A.dirty = true;
@@ -930,12 +992,17 @@ bool openBook(const std::string& argPath) {
     clearImages();
     A.dims.clear();
     A.err.clear();
+    if (A.book) bookfonts::summarize(A.fonts);   // the book being left: what its embedded fonts did
     A.book = std::move(nb);
+    elog::setContext("book \"" + A.book->title + "\"");
+    for (const char* k : {"bookfont:", "bookfont-idle:", "fontfb:", "extfam:", "extfont:", "uid-"}) elog::clearOnce(k);
     A.bookPath = path;
     A.bookBytes = pu::fileSize(path);
+    A.pageModel = pages::build(A.book->csizes);
     A.cum.clear();
     A.total = 0;
-    for (double s : A.book->sizes) { A.cum.push_back(A.total); A.total += s; }
+    for (size_t i = 0; i < A.pageModel.per.size(); ++i) { A.cum.push_back((double)A.pageModel.before[i]); A.total += A.pageModel.per[i]; }
+    elog::debug("Pages: " + std::to_string((long long)A.total) + " in " + std::to_string(A.pageModel.per.size()) + " chapter(s) (1024 archive bytes each, minimum one per chapter)");
     int ch = 0;
     float frac = 0;
     {
@@ -946,12 +1013,22 @@ bool openBook(const std::string& argPath) {
             unignore(path);
             A.saved.push_back(Recent{path, A.book->title, 0, 0.0f, 0.0f});
             e = &A.saved.back();
+            op.debug("new library entry for this book");
             e->added = now;
             e->series = A.book->series; e->seriesNo = A.book->seriesNo;
         }
         if (!A.book->authors.empty()) e->authors = A.book->authors;
         e->last = now;
+        e->totalChapters = (int)A.book->spine.size();
+        e->totalPages = (int)A.pageModel.total;
+        if (statOk && digest.size() == 32) {
+            std::string old = e->hash;
+            libhash::HashChange c = libhash::applyHash(*e, digest, fsz, fmt);
+            if (c == libhash::HashChange::Changed) op.warn("the file's content changed since it was last hashed (SHA-256 " + hashing::shortId(old) + " -> " + hashing::shortId(digest) + "): same record, position and bookmarks kept");
+            else if (c == libhash::HashChange::First) op.debug("first SHA-256 stored for this book");
+        }
         ch = e->chap; frac = e->frac;
+        op.debug("library entry: " + std::string(e->added == now ? "new" : "known") + ", resuming at chapter " + std::to_string(ch + 1) + " frac " + std::to_string(frac));
     }
     A.focus = 0; A.menuOn = A.editOn = A.linkOn = false;
     A.back.clear();
@@ -963,7 +1040,23 @@ bool openBook(const std::string& argPath) {
     SetWindowTitle((A.book->title + " - epubr").c_str());
     openChapter(ch, frac);
     saveState();
+    op.done("\"" + A.book->title + "\" chapter " + std::to_string(A.chap + 1) + "/" + std::to_string(A.book->spine.size()) + ", " + std::to_string(A.bookBytes) + " bytes");
     return true;
+}
+
+// Opening a book is the one action that starts from an arbitrary file: whatever goes wrong inside (an exception from a
+// filesystem call, memory, a damaged archive) ends in a message and a log entry, never in a closed program.
+bool openBook(const std::string& argPath) {
+    elog::crumb("openBook " + argPath);
+    try { return openBookImpl(argPath); }
+    catch (const std::exception& ex) {
+        elog::error("Opening \"" + argPath + "\" failed with an exception: " + ex.what() + " | last steps: " + elog::crumbs());
+        toast("This book could not be opened; details are in the log");
+    } catch (...) {
+        elog::error("Opening \"" + argPath + "\" failed with an unknown exception | last steps: " + elog::crumbs());
+        toast("This book could not be opened; details are in the log");
+    }
+    return false;
 }
 
 void openDialog() {
@@ -1007,7 +1100,7 @@ void putCurrentBookInBooks(bool moveFile) {
     if (ec) { toast("Could not copy book: " + ec.message()); return; }
     if (moveFile) {
         fs::remove(fs::u8path(oldPath), ec);
-        if (ec) { fs::remove(fs::u8path(destPath)); toast("Copied, but could not remove original: " + ec.message()); return; }
+        if (ec) { std::error_code ec2; fs::remove(fs::u8path(destPath), ec2); toast("Copied, but could not remove original: " + ec.message()); return; }
     }
     saveState();
     for (auto& e : A.saved) if (samePath(e.path, oldPath)) { e.path = destPath; e.pkey.clear(); }
@@ -1216,7 +1309,97 @@ bool libFileExists(Recent& e) {
 }
 
 // The library is checked for missing files a few books per frame (start, window focus, restore), not on every redraw.
-void startMissScan() { A.missScan = true; A.missCursor = 0; }
+void startHashScan() { A.hashScan = true; A.hashCursor = 0; A.hashedFirst = A.hashedChanged = A.hashFailed = 0; A.hasher.reset(); A.pagesScan = true; A.pagesCursor = 0; }
+void startMissScan() { A.missScan = true; A.missCursor = 0; startHashScan(); }
+
+// Books that were never opened since the page model changed have no page or chapter total yet: read just the archive's
+// chapter list (no text) to fill them in, so the library can show \"245 / 800\" for every book.
+void pumpPagesScan() {
+    if (!A.pagesScan) return;
+    double t0 = GetTime();
+    int filled = 0;
+    while (A.pagesCursor < A.saved.size() && GetTime() - t0 < 0.004) {
+        Recent& e = A.saved[A.pagesCursor++];
+        if (e.totalPages > 0 && e.totalChapters > 0) continue;
+        if (e.miss == 1 || !pu::exists(e.path)) continue;
+        Epub ep;
+        std::string err;
+        bool ok = false;
+        try { ok = ep.load(e.path.c_str(), err, true); } catch (...) { err = "exception while reading the chapter list"; }
+        if (!ok) { elog::warnOnce("pages:" + pu::key(e.path), "Cannot read the chapter list of \"" + e.title + "\" (" + e.path + ") to count its pages: " + err); continue; }
+        pages::Model m = pages::build(ep.csizes);
+        e.totalPages = (int)m.total;
+        e.totalChapters = (int)m.per.size();
+        pages::Where w = pages::at(m, e.chap, std::clamp(e.frac, 0.0f, 1.0f));
+        e.lastPage = e.prog > 0 ? w.page : 0;
+        markSave();
+        ++filled;
+    }
+    if (filled) A.dirty = true;
+    if (A.pagesCursor >= A.saved.size()) A.pagesScan = false;
+}
+
+// Background pass: every library book gets its SHA-256 (new ones, and ones whose file changed since it was computed),
+// a slice of a file per frame so the window never stalls. Missing and unreadable files are reported once and skipped.
+void pumpHashScan() {
+    if (!A.hashScan) return;
+    double t0 = GetTime();
+    while (GetTime() - t0 < 0.005) {
+        if (!A.hasher) {
+            while (A.hashCursor < A.saved.size() && GetTime() - t0 < 0.005) {
+                Recent& e = A.saved[A.hashCursor];
+                long long sz = 0, mt = 0;
+                if (e.miss != 1 && pu::fileStat(e.path, sz, mt) && libhash::needsHash(e, sz, mt)) {
+                    auto h = std::make_unique<hashing::FileHasher>();
+                    std::string err;
+                    if (h->begin(e.path, err)) { A.hasher = std::move(h); A.hasherPath = e.path; A.hasherSize = sz; A.hasherMtime = mt; break; }
+                    ++A.hashFailed;
+                    elog::warnOnce("hashfail:" + pu::key(e.path), "Cannot compute the SHA-256 of \"" + e.title + "\" (" + e.path + "): " + err + " [skipped: the book still opens, but it cannot be recognised if it is moved]");
+                } else if (e.miss != 1 && sz == 0 && mt == 0 && !pu::exists(e.path)) {
+                    elog::debug("Hash scan: \"" + e.title + "\" is not at " + e.path + ": nothing to hash");
+                }
+                ++A.hashCursor;
+            }
+            if (!A.hasher) {
+                if (A.hashCursor >= A.saved.size()) {
+                    A.hashScan = false;
+                    if (A.hashedFirst || A.hashedChanged || A.hashFailed)
+                        elog::info("Hash scan finished: " + std::to_string(A.hashedFirst) + " new hash(es), " + std::to_string(A.hashedChanged) + " changed file(s), " + std::to_string(A.hashFailed) + " failed");
+                    else elog::debug("Hash scan finished: every library book already has an up-to-date hash");
+                }
+                return;
+            }
+        }
+        if (A.hasher->step(512 * 1024)) continue;
+        // this file is finished (or failed)
+        std::unique_ptr<hashing::FileHasher> h = std::move(A.hasher);
+        Recent* e = findRecKey(A.hasherPath);
+        if (!e) { elog::debug("Hash scan: " + A.hasherPath + " left the library while it was being hashed"); continue; }
+        if (h->failed()) {
+            ++A.hashFailed;
+            elog::warnOnce("hashfail:" + pu::key(e->path), "Cannot compute the SHA-256 of \"" + e->title + "\" (" + e->path + "): " + h->error() + " [skipped]");
+            ++A.hashCursor;
+            continue;
+        }
+        long long sz = 0, mt = 0;
+        if (!pu::fileStat(e->path, sz, mt) || sz != A.hasherSize || mt != A.hasherMtime) {
+            elog::debug("Hash scan: " + e->path + " changed while it was being hashed; it will be hashed again next time");
+            ++A.hashCursor;
+            continue;
+        }
+        std::string old = e->hash;
+        libhash::HashChange c = libhash::applyHash(*e, h->digest(), sz, mt);
+        e->miss = 0;
+        markSave();
+        if (c == libhash::HashChange::First) { ++A.hashedFirst; elog::debug("SHA-256 of \"" + e->title + "\": " + hashing::shortId(e->hash) + " (" + std::to_string(sz) + " bytes)"); }
+        else if (c == libhash::HashChange::Changed) {
+            ++A.hashedChanged;
+            elog::info("The file of \"" + e->title + "\" changed since it was last hashed (" + e->path + "): SHA-256 " + hashing::shortId(old) + " -> " + hashing::shortId(e->hash) +
+                       ". Its reading position and bookmarks were kept");
+        } else elog::debug("\"" + e->title + "\": file was touched but its content is unchanged (SHA-256 " + hashing::shortId(e->hash) + ")");
+        ++A.hashCursor;
+    }
+}
 void pumpMissScan() {
     if (!A.missScan) return;
     bool changed = false;
@@ -1268,7 +1451,10 @@ void goHome() {
     A.maxScroll = A.scroll = A.target = 0;
     A.back.clear();
     A.css.reset();
+    bookfonts::summarize(A.fonts);
     A.fonts.clearBookFonts();
+    elog::info("Book closed" + (A.book ? " \"" + A.book->title + "\"" : std::string()));
+    elog::setContext("");
     SetWindowTitle("epubr");
     A.dirty = true;
 }
@@ -1301,6 +1487,30 @@ void pumpImport() {  // a few ms per frame so a big folder never freezes the win
         bool wasIgnored = isIgnored(p);
         if (wasIgnored) { if (A.importQuiet) continue; unignore(p); }
         if (findRec(p)) continue;
+        // what is this file? Its content hash says whether the library already knows it under another name or place.
+        std::string digest, herr;
+        long long hsz = 0, hmt = 0;
+        bool statOk = pu::fileStat(p, hsz, hmt);
+        if (!statOk) { elog::warnOnce("import:" + pu::key(p), "Skipped a file while importing, it cannot be read: " + p); continue; }
+        if (!hashing::sha256File(p, digest, herr)) {
+            digest.clear();
+            elog::warnOnce("importhash:" + pu::key(p), "Could not compute the SHA-256 of " + p + ": " + herr + " [imported without one; a later scan will retry]");
+        }
+        libhash::Verdict v = libhash::classify(A.saved, p, digest, [](const std::string& q) { return pu::exists(q); }, [](const std::string& q) { return pu::key(q); });
+        if (v.kind == libhash::Kind::Relocated) {
+            std::string was = v.match->path;
+            libhash::relocate(*v.match, p, hsz, hmt, &A.marks);
+            unignore(p);
+            markSave();
+            ++A.importMoved;
+            elog::info("Book found at a new place: \"" + v.match->title + "\" (SHA-256 " + hashing::shortId(digest) + ") moved from " + was + " to " + p + ". Reading position and bookmarks kept");
+            continue;
+        }
+        if (v.kind == libhash::Kind::Duplicate) {
+            ++A.importDup;
+            elog::info("Not added: " + p + " is a copy of \"" + v.match->title + "\" (SHA-256 " + hashing::shortId(digest) + ") already in the library at " + v.match->path);
+            continue;
+        }
         Epub ep;
         std::string err;
         bool okLoad = false;
@@ -1308,16 +1518,23 @@ void pumpImport() {  // a few ms per frame so a big folder never freezes the win
         if (!okLoad) { elog::warnOnce("import:" + pu::key(p), "Skipped an unreadable book while importing: " + p + " | " + err + (ep.detail.empty() ? "" : " | " + ep.detail) + " | bytes=" + pu::escapeBytes(p)); continue; }
         Recent r{p, ep.title == "Untitled" ? baseName(p) : ep.title, 0, 0.0f, 0.0f};
         r.authors = ep.authors; r.series = ep.series; r.seriesNo = ep.seriesNo; r.added = now;
+        r.hash = digest; r.fsize = hsz; r.fmtime = hmt; r.totalChapters = (int)ep.spine.size();
+        r.totalPages = pages::total(ep.csizes);
         A.saved.push_back(r);
         ++A.importAdded;
+        elog::debug("Imported \"" + r.title + "\" (" + p + "): SHA-256 " + hashing::shortId(digest) + ", " + std::to_string(r.totalChapters) + " chapter(s), " + std::to_string(r.totalPages) + " page(s)");
     }
     if (A.importQ.empty()) {
-        char b[64];
+        char b[96];
         snprintf(b, sizeof b, "Added %d book%s", A.importAdded, A.importAdded == 1 ? "" : "s");
-        if (A.importAdded) toast(b);
+        std::string msg = b;
+        if (A.importMoved) msg += ", " + std::to_string(A.importMoved) + " moved book" + (A.importMoved == 1 ? "" : "s") + " found again";
+        if (A.importAdded || A.importMoved) toast(msg);
+        else if (A.importDup && !A.importQuiet) toast(std::to_string(A.importDup) + " cop" + (A.importDup == 1 ? "y" : "ies") + " of books you already have, not added");
         else if (!A.importQuiet) toast("Those books are already in your library");
-        if (A.importAdded) saveState();
-        A.importAdded = 0;
+        if (A.importAdded || A.importMoved) saveState();
+        if (A.importAdded || A.importMoved || A.importDup) elog::info("Import finished: " + std::to_string(A.importAdded) + " added, " + std::to_string(A.importMoved) + " moved, " + std::to_string(A.importDup) + " duplicate(s) skipped");
+        A.importAdded = A.importMoved = A.importDup = 0;
     }
     A.dirty = true;
 }
@@ -1497,10 +1714,14 @@ std::string chapterTitle() {
     return A.book->toc.empty() ? A.book->title : A.book->toc[currentTocIndex()].label;
 }
 
+// how far through the open chapter: 0 at its start, 1 at its end
+float chapterFrac() { return A.maxScroll > 0 ? std::clamp(A.scroll / A.maxScroll, 0.0f, 1.0f) : 1.0f; }
+// the page of the whole book being read, and the totals (pages.h)
+pages::Where bookWhere() { return pages::at(A.pageModel, A.chap, chapterFrac()); }
+
 float progress() {
     if (!A.book || A.cum.empty()) return 0;
-    float f = A.maxScroll > 0 ? A.scroll / A.maxScroll : 1;
-    return (float)((A.cum[A.chap] + A.book->sizes[A.chap] * f) / A.total);
+    return (float)pages::at(A.pageModel, A.chap, chapterFrac()).fraction;
 }
 
 float pageStep() { return std::max(1.0f, A.viewH * 0.9f); }
@@ -1522,10 +1743,9 @@ void goPage(int p) {
 
 void seekBook(float f) {
     if (!A.book || A.cum.empty()) return;
-    double t = std::clamp(f, 0.0f, 1.0f) * A.total;
-    int ch = (int)(std::upper_bound(A.cum.begin(), A.cum.end(), t) - A.cum.begin()) - 1;
-    ch = std::clamp(ch, 0, (int)A.book->spine.size() - 1);
-    float within = (float)std::clamp((t - A.cum[ch]) / A.book->sizes[ch], 0.0, 1.0);
+    pages::Spot sp = pages::seek(A.pageModel, f);
+    int ch = std::clamp(sp.chapter0, 0, (int)A.book->spine.size() - 1);
+    float within = (float)sp.frac;
     if (ch != A.chap) openChapter(ch, 0);
     A.scroll = A.target = within * A.maxScroll;
     if (dualOn()) setLeft(pageIndexOf(A.scroll));
@@ -1677,7 +1897,7 @@ void followLink(int li) {
         bool ctl = false;
         for (unsigned char c : href) if (c < 0x20 || c == 0x7F) ctl = true;
         if ((sch == "http" || sch == "https" || sch == "mailto") && !ctl) { A.linkUrl = href; A.linkOn = true; A.dirty = true; }
-        else toast("This kind of link can't be opened");
+        else { elog::warn("A link in the book was not opened: scheme \"" + sch + "\"" + (ctl ? " (contains control characters)" : "") + ": " + (href.size() > 120 ? href.substr(0, 120) + "..." : href)); toast("This kind of link can't be opened"); }
         return;
     }
     std::string frag = fragOf(href);
@@ -1688,7 +1908,7 @@ void followLink(int li) {
         std::string target = resolvePath(sl == std::string::npos ? "" : cur.substr(0, sl), href);
         idx = -1;
         for (size_t i = 0; i < A.book->spine.size(); ++i) if (A.book->spine[i] == target) { idx = (int)i; break; }
-        if (idx < 0) { toast("That link points outside the book's reading order"); return; }
+        if (idx < 0) { elog::warn("Link \"" + href + "\" in chapter " + std::to_string(A.chap + 1) + " resolves to \"" + target + "\", which is not a spine item of this book: not followed"); toast("That link points outside the book's reading order"); return; }
     }
     if (idx == A.chap && frag.empty()) return;
     A.back.push_back({A.chap, A.lay.height > 0 ? A.scroll / A.lay.height : 0.0f});
@@ -2174,8 +2394,8 @@ void drawFooter() {
     char pg[24];
     if (dualOn() && curPage() < pageCount()) snprintf(pg, sizeof pg, "%d-%d", curPage(), curPage() + 1);
     else snprintf(pg, sizeof pg, "%d", curPage());
-    snprintf(right, sizeof right, "p %s/%d  \xC2\xB7  ch %d/%d  \xC2\xB7  %d%%", pg, pageCount(), A.chap + 1,
-             (int)A.book->spine.size(), (int)(progress() * 100));
+    pages::Where w = bookWhere();
+    snprintf(right, sizeof right, "%d / %d  \xC2\xB7  ch %d / %d  \xC2\xB7  %d%%", w.page, w.totalPages, w.chapter, w.totalChapters, (int)(progress() * 100));
     float rw = textW(right, 0, px);
     text(right, A.W - pad - rw, base, 0, px, t.dim);
     text(fit(chapterTitle(), A.W - rw - pad * 3, 0, px), pad, base, 0, px, t.dim);
@@ -2471,8 +2691,11 @@ void panelGoto() {
     y += slH / 2 + u * 0.5f;
 
     // whole book
-    char pc[16];
-    snprintf(pc, sizeof pc, "%d%%", (int)(progress() * 100));
+    char pc[48];
+    {
+        pages::Where w = bookWhere();
+        snprintf(pc, sizeof pc, "%d / %d  \xC2\xB7  %d%%", w.page, w.totalPages, (int)(progress() * 100));
+    }
     label("Book", x, y, rowH, ST_BOLD, A.uiPx, t.fg);
     labelR(pc, x + iw, y, rowH, 0, A.uiPx, t.fg);
     y += rowH + slH / 2;
@@ -2595,9 +2818,13 @@ void panelInfo() {
     if (!b.author.empty()) rows.push_back({"Author", b.author});
     if (!b.publisher.empty()) rows.push_back({"Publisher", b.publisher});
     if (!b.language.empty()) rows.push_back({"Language", b.language});
-    rows.push_back({"Chapters", std::to_string(b.spine.size())});
+    {
+        pages::Where w = bookWhere();
+        rows.push_back({"Pages", std::to_string(w.page) + " / " + std::to_string(w.totalPages)});
+        rows.push_back({"Chapters", std::to_string(w.chapter) + " / " + std::to_string(w.totalChapters)});
+    }
     rows.push_back({"File size", fmtBytes(A.bookBytes)});
-    rows.push_back({"This chapter", "page " + std::to_string(curPage()) + " of " + std::to_string(pageCount())});
+    rows.push_back({"This chapter", "screen " + std::to_string(curPage()) + " of " + std::to_string(pageCount())});
     rows.push_back({"Progress", std::to_string((int)(progress() * 100)) + "% read"});
     rows.push_back({"Location", A.bookPath});
     Rectangle r = beginPanel(P_INFO, u * 28, pad * 2 + row * rows.size() + u * 0.5f);
@@ -2725,7 +2952,9 @@ const Texture2D* coverTex(Recent& e) {
     Texture2D t{};
     Epub ep;
     std::string err;
-    if (ep.load(e.path.c_str(), err, true)) {
+    bool coverLoaded = ep.load(e.path.c_str(), err, true);
+    if (!coverLoaded) elog::warnOnce("coverload:" + pu::key(e.path), "Cannot read \"" + e.title + "\" (" + e.path + ") for its cover: " + err + " [the card shows a generated cover]");
+    if (coverLoaded) {
         if (e.authors.empty()) e.authors = ep.authors;    // fill in older library entries
         if (e.series.empty() && !ep.series.empty() && e.added == 0) { e.series = ep.series; e.seriesNo = ep.seriesNo; }
         std::string d;
@@ -2737,9 +2966,10 @@ const Texture2D* coverTex(Recent& e) {
                 if (im.height > 420) ImageResize(&im, std::max(1, im.width * 420 / im.height), 420);
                 t = LoadTextureFromImage(im);
                 if (t.id) SetTextureFilter(t, TEXTURE_FILTER_BILINEAR);
+                else elog::warnOnce("covertex:" + pu::key(e.path), "Cover of \"" + e.title + "\" decoded but could not be uploaded to the graphics card: a generated cover is shown");
                 UnloadImage(im);
-            }
-        }
+            } else elog::warnOnce("coverdec:" + pu::key(e.path), "Cover \"" + ep.coverPath + "\" of \"" + e.title + "\" (" + std::to_string(d.size()) + " bytes) could not be decoded: a generated cover is shown");
+        } else if (!ep.coverPath.empty()) elog::warnOnce("covermiss:" + pu::key(e.path), "Cover \"" + ep.coverPath + "\" named by \"" + e.title + "\" is missing or empty in the archive: a generated cover is shown");
     }
     CoverTex& c = A.covers[e.path];
     c.t = t; c.used = A.frame;
@@ -2966,7 +3196,9 @@ void drawHome() {
             if (!e.authors.empty()) { label(fit(authorText(e), tw, 0, A.uiPx), tx, ty, u * 1.8f, 0, A.uiPx, t.dim); ty += u * 1.8f; }
             char b[96];
             std::string ago = agoText(e.last);
-            snprintf(b, sizeof b, "Chapter %d  \xC2\xB7  %d%% read%s%s", e.chap + 1, (int)(e.prog * 100), ago.empty() ? "" : "  \xC2\xB7  ", ago.c_str());
+            if (e.totalPages > 0 && e.totalChapters > 0)
+                snprintf(b, sizeof b, "%d / %d  \xC2\xB7  ch %d / %d  \xC2\xB7  %d%%%s%s", std::max(1, e.lastPage), e.totalPages, e.chap + 1, e.totalChapters, (int)(e.prog * 100), ago.empty() ? "" : "  \xC2\xB7  ", ago.c_str());
+            else snprintf(b, sizeof b, "Chapter %d  \xC2\xB7  %d%% read%s%s", e.chap + 1, (int)(e.prog * 100), ago.empty() ? "" : "  \xC2\xB7  ", ago.c_str());
             label(fit(b, tw, 0, (int)(u * 0.9f)), tx, r.y + r.height - u * 6.4f, u * 1.6f, 0, (int)(u * 0.9f), t.dim);
             progressBar(tx, r.y + r.height - u * 4.4f, tw, e.prog);
             Rectangle cb{tx, r.y + r.height - u * 3.5f, u * 9, u * 2.4f};
@@ -3332,111 +3564,121 @@ void drawModal() {
 // ---------------------------------------------------------------- settings panel
 void panelSettings() {
     const Theme& t = TH();
-    float u = A.uiPx, pad = u * 1.1f, bh = u * 2.4f, fh = u * 2.6f, lh = u * 1.4f;
+    float u = A.uiPx, pad = u * 1.2f, bh = u * 2.3f, fh = u * 2.6f, lh = u * 1.4f;
     float pw = std::min(u * 34, (float)A.W - u * 2), iw = pw - pad * 2;
-    int sp = (int)(u * 0.8f);
-    auto bookHint = wrapText("Every .epub in this folder is added automatically: at start, when you go Home, and when this window regains focus. Copy to Books uses it too. Pick a folder used only for books.", iw, 0, sp, 5);
-    auto themeHint = wrapText("Themes are plain text files, one per theme. Add or edit a .theme file in this folder, then press Reload.", iw, 0, sp, 3);
-    auto fontHint = wrapText("Put .ttf, .otf or .ttc files in this folder for books that ask for a font they do not contain. Order: the book's own font, installed fonts, these folders. aliases.txt maps a missing name to one you add.", iw, 0, sp, 5);
-    auto resetHint = wrapText("Removes every book, category, tag, series, reading position and bookmark from epubr. Your .epub files are not deleted.", iw, 0, sp, 4);
-    auto diagHint = wrapText("Problems opening books or finding files are recorded with a time stamp. Your home folder is shown as ~ and no book text is logged, so the log is safe to share.", iw, 0, sp, 4);
-    size_t nerr = std::min<size_t>(themeErrors.size(), 3);
-    std::string tdir = themesDir();
-    std::string fdir = fontsDir();
-    float h = pad + u * 1.7f + fh + u * 0.6f + bh + u * 0.6f + bookHint.size() * lh + u * 0.4f + bh + u * 1.0f
-            + u * 1.7f + themeHint.size() * lh + lh + u * 0.5f + bh + u * 0.5f + nerr * lh + u * 1.0f
-            + u * 1.7f + fontHint.size() * lh + lh + lh + u * 0.5f + bh + u * 1.0f
-            + u * 1.7f + bh + u * 0.5f + resetHint.size() * lh + u * 1.0f
-            + u * 1.7f + diagHint.size() * lh + lh + u * 0.5f + bh + pad;
-    Rectangle r = beginPanel(P_SET, pw, h);
-    float x = r.x + pad, y = r.y + pad - A.pScroll;
+    float cp = u * 0.9f, ciw = iw - cp * 2;                       // card padding, inner width
+    float cTop = u * 0.5f, titleH = u * 1.9f, cBot = u * 0.9f, gap = u * 0.9f;
+    int sp = (int)(u * 0.82f);
+    Color red{200, 70, 60, 255};
 
-    section("BOOKS FOLDER", x, y);
-    y += u * 1.7f;
-    field(Rectangle{x, y, iw, fh}, A.setPath, 6, "Folder path, e.g. D:\\Books or ~/Library");
-    y += fh + u * 0.6f;
+    auto booksHint = wrapText("New .epub files here are added automatically: at start, when you go Home and when this window regains focus.", ciw, 0, sp, 3);
+    auto themeHint = wrapText("One text file per theme. Add or edit a .theme file, then press Reload.", ciw, 0, sp, 2);
+    auto fontHint = wrapText("Used when a book names a font it does not contain. Add .ttf, .otf or .ttc files; aliases.txt maps a missing name to another.", ciw, 0, sp, 3);
+    auto logHint = wrapText("Problems with books and files, with time stamps. Detailed logging adds every step; it is off by default. No book text is logged and your home folder shows as ~.", ciw, 0, sp, 3);
+    auto resetHint = wrapText("Removes every book, category, tag, series, reading position and bookmark from epubr. Your .epub files are not deleted.", ciw, 0, sp, 3);
+    size_t nerr = std::min<size_t>(themeErrors.size(), 3);
+    std::string tdir = themesDir(), fdir = fontsDir();
+    size_t nThemes = THEMES.size(), nFonts = fontlib::packedFontCount();
+
+    // card heights, so the panel can be sized before anything is drawn
+    float hBooks = cTop + titleH + fh + u * 0.5f + bh + u * 0.6f + booksHint.size() * lh + u * 0.4f + bh + cBot;
+    auto hFolder = [&](size_t hint, size_t errs) { return cTop + titleH + lh + lh + u * 0.5f + bh + u * 0.6f + hint * lh + errs * lh + cBot; };
+    float hThemes = hFolder(themeHint.size(), nerr), hFonts = hFolder(fontHint.size(), 0), hLog = hFolder(logHint.size(), 0) + u * 0.4f + bh;
+    float hDanger = cTop + titleH + bh + u * 0.6f + resetHint.size() * lh + cBot;
+    float h = pad + hBooks + gap + hThemes + gap + hFonts + gap + hLog + gap + hDanger + pad;
+
+    Rectangle r = beginPanel(P_SET, pw, h);
+    float y = r.y + pad - A.pScroll;
+
+    auto card = [&](float ch, bool danger) {   // returns the inner left edge; draws the card background
+        Rectangle c{r.x + pad, y, iw, ch};
+        rr(c, u * 0.7f, danger ? al(red, 10) : al(t.fg, 9));
+        rrl(c, u * 0.7f, std::max(1.0f, A.dpi), danger ? al(red, 110) : al(t.dim, 55));
+        return c.x + cp;
+    };
+    auto title = [&](const char* s, float x, Color col) { label(s, x, y + cTop, titleH, ST_BOLD, (int)(u * 0.82f), col); };
+    auto plural = [](size_t n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); };
+    // a folder card: what is loaded, where it lives, Open / Reload, one short hint, then any problems in red
+    auto folderCard = [&](const char* name, const std::string& count, const std::string& dir, const char* openLabel, const char* reloadLabel,
+                          const std::vector<std::string>& hint, size_t errs, const std::function<void()>& open, const std::function<void()>& reload, float ch,
+                          const std::function<void(float, float)>& extra = nullptr) {
+        float x = card(ch, false);
+        title(name, x, t.dim);
+        float yy = y + cTop + titleH;
+        label(count, x, yy, lh, ST_BOLD, A.uiPx, t.fg);
+        yy += lh;
+        label(fitTail(dir.empty() ? "(no settings folder)" : elog::scrub(dir), ciw, 0, sp), x, yy, lh, 0, sp, t.dim);
+        yy += lh + u * 0.5f;
+        float g = u * 0.5f, w2 = (ciw - g) / 2;
+        if (btnO(Rectangle{x, yy, w2, bh}, openLabel)) defer(open);
+        if (btnO(Rectangle{x + w2 + g, yy, w2, bh}, reloadLabel)) defer(reload);
+        yy += bh + u * 0.6f;
+        for (auto& l : hint) { label(l, x, yy, lh, 0, sp, t.dim); yy += lh; }
+        for (size_t i = 0; i < errs; ++i) { label(fit(themeErrors[i], ciw, 0, sp), x, yy, lh, 0, sp, red); yy += lh; }
+        if (extra) extra(x, yy + u * 0.4f);
+        y += ch + gap;
+    };
+
+    // ---- books folder
     {
-        float g = u * 0.5f, w3 = (iw - g * 2) / 3;
+        float x = card(hBooks, false);
+        title("BOOKS FOLDER", x, t.dim);
+        float yy = y + cTop + titleH;
+        field(Rectangle{x, yy, ciw, fh}, A.setPath, 6, "Folder path, e.g. D:\\Books or ~/Library");
+        yy += fh + u * 0.5f;
+        float g = u * 0.5f, w3 = (ciw - g * 2) / 3;
         bool changed = A.setPath != booksDirectory();
-        if (btnO(Rectangle{x, y, w3, bh}, "Browse...")) defer([] { browseBooksPath(); });
-        if (btnO(Rectangle{x + w3 + g, y, w3, bh}, "Use default")) defer([] { A.booksDirSetting.clear(); A.setPath = booksDirectory(); saveState(); autoScan(); toast("Using the default Books folder"); });
-        Rectangle ap{x + (w3 + g) * 2, y, w3, bh};
+        if (btnO(Rectangle{x, yy, w3, bh}, "Browse...")) defer([] { browseBooksPath(); });
+        if (btnO(Rectangle{x + w3 + g, yy, w3, bh}, "Use default")) defer([] { A.booksDirSetting.clear(); A.setPath = booksDirectory(); saveState(); autoScan(); toast("Using the default Books folder"); });
+        Rectangle ap{x + (w3 + g) * 2, yy, w3, bh};
         bool hv = changed && inR(ap);
-        if (changed) {
+        if (changed) {   // only offered once the path was edited
             rr(ap, u * 0.6f, hv ? t.accent : al(t.accent, 225));
             labelC("Apply", ap.x + ap.width / 2, ap.y, ap.height, ST_BOLD, A.uiPx, t.bg);
             if (hv) { A.hand = true; if (A.click) { A.click = false; defer([] { applyBooksPath(); }); } }
         }
+        yy += bh + u * 0.6f;
+        for (auto& l : booksHint) { label(l, x, yy, lh, 0, sp, t.dim); yy += lh; }
+        yy += u * 0.4f;
+        label("Include subfolders", x, yy, bh, 0, A.uiPx, t.fg);
+        if (toggle(Rectangle{x, yy, ciw, bh}, A.scanSub)) defer([] { A.scanSub = !A.scanSub; saveState(); autoScan(); });
+        y += hBooks + gap;
     }
-    y += bh + u * 0.6f;
-    for (auto& l : bookHint) { label(l, x, y, lh, 0, sp, t.dim); y += lh; }
-    y += u * 0.4f;
-    {
-        Rectangle row{x, y, iw, bh};
-        label("Include subfolders", x, y, bh, 0, A.uiPx, t.fg);
-        if (toggle(row, A.scanSub)) defer([] { A.scanSub = !A.scanSub; saveState(); autoScan(); });
-    }
-    y += bh + u * 1.0f;
 
-    section("THEMES", x, y);
-    y += u * 1.7f;
-    for (auto& l : themeHint) { label(l, x, y, lh, 0, sp, t.dim); y += lh; }
-    label(fitTail(tdir.empty() ? "(no settings folder)" : tdir, iw, 0, sp), x, y, lh, 0, sp, t.fg);
-    y += lh + u * 0.5f;
-    {
-        float g = u * 0.5f, w2 = (iw - g) / 2;
-        if (btnO(Rectangle{x, y, w2, bh}, "Open themes folder")) defer([] { openThemesFolder(); });
-        if (btnO(Rectangle{x + w2 + g, y, w2, bh}, "Reload themes")) defer([] { loadThemes(); toast(themeErrors.empty() ? "Themes reloaded" : "Themes reloaded, with problems"); A.dirty = true; });
-    }
-    y += bh + u * 0.5f;
-    for (size_t i = 0; i < nerr; ++i) { label(fit(themeErrors[i], iw, 0, sp), x, y, lh, 0, sp, Color{200, 70, 60, 255}); y += lh; }
-    y += u * 1.0f;
+    folderCard("THEMES", plural(nThemes, "theme", "themes") + " available", tdir, "Open folder", "Reload themes", themeHint, nerr,
+               [] { openThemesFolder(); },
+               [] { loadThemes(); toast(themeErrors.empty() ? "Themes reloaded" : "Themes reloaded, with problems"); A.dirty = true; }, hThemes);
+    folderCard("FONTS", plural(nFonts, "font file", "font files") + " in epubr's font folders", fdir, "Open folder", "Reload fonts", fontHint, 0,
+               [] { openFontsFolder(); },
+               [] { loadFontFolders(); fontlib::rescanSystem(); refontBook(); toast("Fonts reloaded"); A.dirty = true; }, hFonts);
+    folderCard("DIAGNOSTICS", "Log file", elog::path(), "Open log", "Clear log", logHint, 0,
+               [] {
+                   std::string lp = elog::path(), err;
+                   if (lp.empty()) { toast("No settings folder available"); return; }
+                   if (!pu::exists(lp)) elog::info("Log opened (it was empty)");
+                   if (!openUrl(lp, err)) toast(err.empty() ? "Could not open the log" : err);
+               },
+               [] { elog::clear(); toast("Log cleared"); }, hLog,
+               [&](float x, float yy) {
+                   label("Detailed logging", x, yy, bh, 0, A.uiPx, t.fg);
+                   if (toggle(Rectangle{x, yy, ciw, bh}, A.debugLog)) defer([] { A.debugLog = !A.debugLog; elog::setDebug(A.debugLog); elog::info(std::string("Detailed logging ") + (A.debugLog ? "on" : "off")); saveState(); });
+               });
 
-    section("FONTS", x, y);
-    y += u * 1.7f;
-    for (auto& l : fontHint) { label(l, x, y, lh, 0, sp, t.dim); y += lh; }
-    label(fitTail(fdir.empty() ? "(no settings folder)" : fdir, iw, 0, sp), x, y, lh, 0, sp, t.fg);
-    y += lh;
-    label(std::to_string(fontlib::packedFontCount()) + " font files found in epubr's font folders", x, y, lh, 0, sp, t.dim);
-    y += lh + u * 0.5f;
+    // ---- danger zone, last and apart from the routine settings
     {
-        float g = u * 0.5f, w2 = (iw - g) / 2;
-        if (btnO(Rectangle{x, y, w2, bh}, "Open fonts folder")) defer([] { openFontsFolder(); });
-        if (btnO(Rectangle{x + w2 + g, y, w2, bh}, "Reload fonts")) defer([] { loadFontFolders(); fontlib::rescanSystem(); refontBook(); toast("Fonts reloaded"); A.dirty = true; });
-    }
-    y += bh + u * 1.0f;
-
-    section("LIBRARY", x, y);
-    y += u * 1.7f;
-    {
-        Rectangle b{x, y, iw, bh};
+        float x = card(hDanger, true);
+        title("DANGER ZONE", x, red);
+        float yy = y + cTop + titleH;
+        Rectangle b{x, yy, ciw, bh};
         bool hv = inR(b);
-        Color red{200, 70, 60, 255};
         if (hv) { A.hand = true; rr(b, u * 0.6f, al(red, 28)); }
         rrl(b, u * 0.6f, std::max(1.0f, A.dpi), al(red, 170));
         labelC("Reset library...", b.x + b.width / 2, b.y, b.height, 0, A.uiPx, red);
         if (hv && A.click) { A.click = false; defer([] { closePanel(); A.resetOn = true; A.dirty = true; }); }
+        yy += bh + u * 0.6f;
+        for (auto& l : resetHint) { label(l, x, yy, lh, 0, sp, t.dim); yy += lh; }
+        y += hDanger;
     }
-    y += bh + u * 0.5f;
-    for (auto& l : resetHint) { label(l, x, y, lh, 0, sp, t.dim); y += lh; }
-    y += u * 1.0f;
-
-    section("DIAGNOSTICS", x, y);
-    y += u * 1.7f;
-    for (auto& l : diagHint) { label(l, x, y, lh, 0, sp, t.dim); y += lh; }
-    label(fitTail(elog::path().empty() ? "(no settings folder)" : elog::scrub(elog::path()), iw, 0, sp), x, y, lh, 0, sp, t.fg);
-    y += lh + u * 0.5f;
-    {
-        float g = u * 0.5f, w2 = (iw - g) / 2;
-        if (btnO(Rectangle{x, y, w2, bh}, "Open log")) defer([] {
-            std::string lp = elog::path(), err;
-            if (lp.empty()) { toast("No settings folder available"); return; }
-            if (!pu::exists(lp)) elog::info("Log opened (it was empty)");
-            if (!openUrl(lp, err)) toast(err.empty() ? "Could not open the log" : err);
-        });
-        if (btnO(Rectangle{x + w2 + g, y, w2, bh}, "Clear log")) defer([] { elog::clear(); toast("Log cleared"); });
-    }
-    y += bh;
     endPanel(r, y);
 }
 
@@ -3802,12 +4044,20 @@ void raylibLog(int level, const char* text, va_list args) {
     elog::write(level >= LOG_ERROR ? "ERROR" : "WARN ", std::string("raylib: ") + buf);
 }
 
-int main(int argc, char** argv) {
+int main(int argc0, char** argv0) {
     elog::init(configDir());
+    bool argsWide = false;
+    std::vector<std::string> argStore = pu::commandLineArgs(argc0, argv0, &argsWide);
+    std::vector<char*> argPtrs;
+    for (auto& a : argStore) argPtrs.push_back(&a[0]);
+    argPtrs.push_back(nullptr);
+    int argc = (int)argStore.size();
+    char** argv = argPtrs.data();
+    elog::installCrashReport();
     std::set_terminate([] {
         std::string what = "unknown";
         try { if (auto p = std::current_exception()) std::rethrow_exception(p); } catch (const std::exception& e) { what = e.what(); } catch (...) {}
-        elog::error("Unhandled exception, epubr is closing: " + what);
+        elog::error("Unhandled exception, epubr is closing: " + what + " | last steps: " + elog::crumbs());
         std::abort();
     });
     std::string file, shotPanel, shotFind;
@@ -3815,7 +4065,7 @@ int main(int argc, char** argv) {
     std::string shotVal;
     bool shotEdit = false, shotMenu = false;
     std::string importDir, devRestore, devBackup;
-    bool shotBar = false, shotSelect = false, shotDual = false, shotFull = false;
+    bool shotBar = false, shotSelect = false, shotDual = false, shotFull = false, debugArg = false;
     int shotW = 0, shotH = 0;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -3825,6 +4075,7 @@ int main(int argc, char** argv) {
         else if (a == "--panel" && i + 1 < argc) shotPanel = argv[++i];
         else if (a == "--find" && i + 1 < argc) shotFind = argv[++i];
         else if (a == "--bar") shotBar = true;
+        else if (a == "--debug") debugArg = true;
         else if (a == "--select") shotSelect = true;
         else if (a == "--dual") shotDual = true;
         else if (a == "--fullscreen") shotFull = true;
@@ -3866,6 +4117,8 @@ int main(int argc, char** argv) {
     loadThemes();
     loadFontFolders();
     loadState();
+    if (debugArg || !pu::getenvUtf8("EPUBR_DEBUG").empty()) { A.debugLog = true; elog::setDebug(true); }
+    if (argsWide) elog::debug("Command line read as wide characters (UTF-8 arguments)");
     elog::info("epubr started | " +
 #ifdef _WIN32
                std::string("Windows, ANSI code page ") + std::to_string(pu::acpCodePage()) +
@@ -3876,7 +4129,7 @@ int main(int argc, char** argv) {
                (A.scanSub ? " (with subfolders)" : " (no subfolders)"));
     startMissScan();
     autoScan();
-    if (!A.shotPath.empty()) while (!A.importQ.empty()) pumpImport();
+    if (!A.shotPath.empty()) { while (!A.importQ.empty()) pumpImport(); startMissScan(); for (int guard = 0; (A.hashScan || A.pagesScan) && guard < 100000; ++guard) { pumpHashScan(); pumpPagesScan(); } }  // dev: finish the background passes
     if (shotTheme >= 0) A.theme = shotTheme;
     if (shotDual) A.dualMode = 1;
     if (shotFull) { A.full = true; A.dualMode = 2; }
@@ -3887,7 +4140,7 @@ int main(int argc, char** argv) {
     if (!file.empty()) openBook(file);
     if (!devBackup.empty()) exportBackupTo(devBackup);
     if (!devRestore.empty()) restoreBackupFrom(devRestore);
-    if (!importDir.empty()) { addFolder(importDir); while (!A.importQ.empty()) pumpImport(); }
+    if (!importDir.empty()) { addFolder(importDir); while (!A.importQ.empty()) pumpImport(); if (!A.shotPath.empty()) { startMissScan(); for (int guard = 0; (A.hashScan || A.pagesScan) && guard < 100000; ++guard) { pumpHashScan(); pumpPagesScan(); } } }
     bool shot = !A.shotPath.empty();
     if (shot && !A.book && !A.saved.empty()) {
         if (shotEdit) openEdit(A.saved[0].path);
@@ -3958,6 +4211,8 @@ int main(int argc, char** argv) {
         if (!shot) onMouse(now);
         if (!A.book) pumpImport();
         pumpMissScan();
+        pumpHashScan();
+        pumpPagesScan();
         {  // new files in the Books folder: look again when the window comes back into focus
             bool f = IsWindowFocused();
             if (f && !hadFocus) { loadThemes(); if (fontlib::refreshPackedIfChanged()) refontBook(); A.dirty = true; startMissScan(); if (!A.book) autoScan(); }  // pick up edited theme files and new books
@@ -4024,7 +4279,14 @@ int main(int argc, char** argv) {
         if (A.dirty) {
             A.dirty = false;
             render();
-            if (A.deferred) { auto f = std::move(A.deferred); A.deferred = nullptr; f(); A.dirty = true; }
+            if (A.deferred) {
+                auto f = std::move(A.deferred);
+                A.deferred = nullptr;
+                try { f(); }
+                catch (const std::exception& ex) { elog::error(std::string("An action failed with an exception and was abandoned: ") + ex.what() + " | last steps: " + elog::crumbs()); toast("Something went wrong; details are in the log"); }
+                catch (...) { elog::error("An action failed with an unknown exception and was abandoned | last steps: " + elog::crumbs()); toast("Something went wrong; details are in the log"); }
+                A.dirty = true;
+            }
             if (A.saveFlag) { A.saveFlag = false; saveState(); }
             int cur = MOUSE_CURSOR_DEFAULT;
             if (A.hand || A.overLink >= 0 || (A.book && A.mouse.y >= A.viewH && A.panel == P_NONE) ||
@@ -4035,6 +4297,8 @@ int main(int argc, char** argv) {
         } else { PollInputEvents(); WaitTime(0.008); }  // idle: ~0% CPU
     }
     saveState();
+    if (A.book) { bookfonts::summarize(A.fonts); elog::info("epubr closing with \"" + A.book->title + "\" open at chapter " + std::to_string(A.chap + 1)); }
+    else elog::info("epubr closing");
     clearImages();
     if (A.logo.id) UnloadTexture(A.logo);
     A.fonts.shutdown();

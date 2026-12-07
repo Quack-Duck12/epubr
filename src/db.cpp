@@ -48,7 +48,7 @@ std::unordered_map<std::string, sqlite3_stmt*> g_stmts;
 int g_txDepth = 0;
 bool g_txFailed = false;
 
-const int SCHEMA_VERSION = 1;
+const int SCHEMA_VERSION = 2;   // 2: books.epub_hash (+ index), books.total_chapters, book_files
 
 // The schema: ten tables. books also keeps the reading position as chapter + fraction (pages change with the font
 // size, a chapter and a fraction do not); total_pages / last_page are informational.
@@ -90,7 +90,16 @@ CREATE TABLE IF NOT EXISTS books (
     added_at        INTEGER NOT NULL DEFAULT (unixepoch()),
     chapter         INTEGER NOT NULL DEFAULT 0,
     chapter_frac    REAL NOT NULL DEFAULT 0,
-    progress        REAL NOT NULL DEFAULT 0
+    progress        REAL NOT NULL DEFAULT 0,
+    total_chapters  INTEGER NOT NULL DEFAULT 0,
+    epub_hash       BLOB
+);
+CREATE INDEX IF NOT EXISTS idx_books_epub_hash ON books(epub_hash);
+-- size and modified time of the file when epub_hash was computed: tells a changed file from an unchanged one without reading it
+CREATE TABLE IF NOT EXISTS book_files (
+    book_id         INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+    size            INTEGER NOT NULL,
+    mtime           INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_books_title ON books(title);
 CREATE INDEX IF NOT EXISTS idx_books_category ON books(category_id);
@@ -233,6 +242,53 @@ long long seriesLeaf(const std::string& path) {  // "A.B.C" -> the id of C insid
 }  // namespace
 
 // ------------------------------------------------------------------ open / close
+// ---- schema 1 -> 2: the content hash column and index, the chapter count, the size/time cache.
+// Existing rows, ids, bookmarks, reading positions and settings are untouched. epub_hash starts NULL and is filled in
+// by the program in the background (only the program knows where the files are). total_pages and last_page used to
+// describe the chapter being read; they now describe the whole book, so they are reset and recomputed.
+static bool columnExists(const char* table, const char* column) {
+    sqlite3_stmt* st = nullptr;
+    bool found = false;
+    std::string sql = std::string("PRAGMA table_info(") + table + ")";
+    if (sqlite3_prepare_v2(g, sql.c_str(), -1, &st, nullptr) == SQLITE_OK)
+        while (sqlite3_step(st) == SQLITE_ROW) { const unsigned char* n = sqlite3_column_text(st, 1); if (n && std::string((const char*)n) == column) found = true; }
+    if (st) sqlite3_finalize(st);
+    return found;
+}
+
+static bool migrateTo2(std::string& err) {
+    elog::Op op("migrate library database", "schema 1 -> 2: " + g_path);
+    long long books = 0;
+    {
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(g, "SELECT COUNT(*) FROM books", -1, &st, nullptr) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW) books = sqlite3_column_int64(st, 0);
+        if (st) sqlite3_finalize(st);
+    }
+    // a safety copy first: a schema change is the one thing here that cannot simply be undone
+    std::string bak = g_path + ".schema1.bak", why;
+    if (books > 0) {
+        if (exportTo(bak, why)) op.info("kept a copy of the old library at " + bak);
+        else op.warn("could not keep a copy of the old library (" + why + "): migrating anyway");
+    }
+    Tx tx;
+    bool ok = true;
+    if (!columnExists("books", "epub_hash")) ok = ok && exec("ALTER TABLE books ADD COLUMN epub_hash BLOB");
+    else op.warn("books.epub_hash already exists (partly migrated library?): keeping it");
+    if (!columnExists("books", "total_chapters")) ok = ok && exec("ALTER TABLE books ADD COLUMN total_chapters INTEGER NOT NULL DEFAULT 0");
+    ok = ok && exec("CREATE INDEX IF NOT EXISTS idx_books_epub_hash ON books(epub_hash)");
+    ok = ok && exec("CREATE TABLE IF NOT EXISTS book_files (book_id INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE, size INTEGER NOT NULL, mtime INTEGER NOT NULL)");
+    ok = ok && exec("UPDATE books SET total_pages = 0, last_page = 0");
+    ok = ok && exec("PRAGMA user_version = 2");
+    if (!ok) {
+        tx.fail();
+        err = std::string("could not upgrade the library database: ") + sqlite3_errmsg(g);
+        op.fail(err, "library not opened; the old file is unchanged");
+        return false;
+    }
+    op.done(std::to_string(books) + " book(s) kept; their hashes are computed in the background");
+    return true;
+}
+
 bool open(const std::string& pathUtf8, std::string& err) {
     close();
     g_path = pathUtf8;
@@ -261,7 +317,10 @@ bool open(const std::string& pathUtf8, std::string& err) {
     if (ver > SCHEMA_VERSION) elog::warn("The library database was made by a newer epubr (schema " + std::to_string(ver) + "); opening it anyway");
     if (ver < 1) {
         Tx tx;
-        if (!exec(SCHEMA_SQL) || !exec(("PRAGMA user_version = " + std::to_string(SCHEMA_VERSION)).c_str())) { tx.fail(); err = "could not create the library tables"; return false; }
+        if (!exec(SCHEMA_SQL) || !exec(("PRAGMA user_version = " + std::to_string(SCHEMA_VERSION)).c_str())) { tx.fail(); err = "could not create the library tables"; elog::error("Creating the library tables failed: " + std::string(sqlite3_errmsg(g))); return false; }
+        elog::info("Created a new library database (schema " + std::to_string(SCHEMA_VERSION) + "): " + pathUtf8);
+    } else if (ver < 2) {
+        if (!migrateTo2(err)) return false;
     }
     return true;
 }
@@ -298,14 +357,15 @@ bool saveBook(Recent& b, std::string& err) {
     long long added = b.added ? b.added : now;
 
     static const char* INS =
-        "INSERT INTO books(path, title, category_id, series_id, series_index, total_pages, last_page, last_read, added_at, chapter, chapter_frac, progress) "
-        "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) "
+        "INSERT INTO books(path, title, category_id, series_id, series_index, total_pages, last_page, last_read, added_at, chapter, chapter_frac, progress, total_chapters, epub_hash) "
+        "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) "
         "ON CONFLICT(path) DO UPDATE SET title = excluded.title, category_id = excluded.category_id, series_id = excluded.series_id, "
         "series_index = excluded.series_index, total_pages = excluded.total_pages, last_page = excluded.last_page, last_read = excluded.last_read, "
-        "chapter = excluded.chapter, chapter_frac = excluded.chapter_frac, progress = excluded.progress RETURNING id";
+        "chapter = excluded.chapter, chapter_frac = excluded.chapter_frac, progress = excluded.progress, total_chapters = excluded.total_chapters, "
+        "epub_hash = excluded.epub_hash RETURNING id";
     static const char* UPD =
         "UPDATE books SET path = ?1, title = ?2, category_id = ?3, series_id = ?4, series_index = ?5, total_pages = ?6, last_page = ?7, "
-        "last_read = ?8, added_at = ?9, chapter = ?10, chapter_frac = ?11, progress = ?12 WHERE id = ?13";
+        "last_read = ?8, added_at = ?9, chapter = ?10, chapter_frac = ?11, progress = ?12, total_chapters = ?13, epub_hash = ?14 WHERE id = ?15";
     const char* sql = b.dbId ? UPD : INS;
     sqlite3_stmt* st = prep(sql);
     if (!st) { tx.fail(); err = "prepare failed"; return false; }
@@ -321,7 +381,9 @@ bool saveBook(Recent& b, std::string& err) {
     sqlite3_bind_int(st, 10, b.chap);
     sqlite3_bind_double(st, 11, b.frac);
     sqlite3_bind_double(st, 12, b.prog);
-    if (b.dbId) sqlite3_bind_int64(st, 13, b.dbId);
+    sqlite3_bind_int(st, 13, b.totalChapters);
+    if (b.hash.size() == 32) sqlite3_bind_blob(st, 14, b.hash.data(), 32, SQLITE_TRANSIENT); else sqlite3_bind_null(st, 14);   // the raw digest, never hex
+    if (b.dbId) sqlite3_bind_int64(st, 15, b.dbId);
     long long id = b.dbId;
     int rc = sqlite3_step(st);
     if (rc == SQLITE_ROW) id = sqlite3_column_int64(st, 0);
@@ -329,6 +391,12 @@ bool saveBook(Recent& b, std::string& err) {
     sqlite3_reset(st);
     if (!id) { tx.fail(); err = "no row id"; return false; }
     b.dbId = id;
+
+    if (b.fsize > 0) {   // when the hash was made: lets a later scan tell an unchanged file from an edited one without reading it
+        const char* fsql = "INSERT INTO book_files(book_id, size, mtime) VALUES(?1, ?2, ?3) ON CONFLICT(book_id) DO UPDATE SET size = excluded.size, mtime = excluded.mtime";
+        sqlite3_stmt* fs2 = prep(fsql);
+        if (fs2) { sqlite3_bind_int64(fs2, 1, id); sqlite3_bind_int64(fs2, 2, b.fsize); sqlite3_bind_int64(fs2, 3, b.fmtime); run(fs2, fsql); }
+    }
 
     // authors (ordered) and tags
     {
@@ -477,8 +545,9 @@ bool loadAll(Loaded& out, std::string& err) {
     {
         sqlite3_stmt* st = prep(
             "SELECT b.id, b.path, b.title, b.chapter, b.chapter_frac, b.progress, COALESCE(b.series_index, 0), b.total_pages, b.last_page, "
-            "COALESCE(b.last_read, 0), b.added_at, COALESCE(c.name, ''), COALESCE(b.series_id, 0) "
-            "FROM books b LEFT JOIN categories c ON c.id = b.category_id ORDER BY b.id");
+            "COALESCE(b.last_read, 0), b.added_at, COALESCE(c.name, ''), COALESCE(b.series_id, 0), b.total_chapters, b.epub_hash, "
+            "COALESCE(f.size, 0), COALESCE(f.mtime, 0) "
+            "FROM books b LEFT JOIN categories c ON c.id = b.category_id LEFT JOIN book_files f ON f.book_id = b.id ORDER BY b.id");
         if (!st) { err = sqlite3_errmsg(g); return false; }
         while (sqlite3_step(st) == SQLITE_ROW) {
             Recent r;
@@ -495,6 +564,12 @@ bool loadAll(Loaded& out, std::string& err) {
             r.added = sqlite3_column_int64(st, 10);
             r.cat = (const char*)sqlite3_column_text(st, 11);
             r.series = seriesPath(sqlite3_column_int64(st, 12));
+            r.totalChapters = sqlite3_column_int(st, 13);
+            int hb = sqlite3_column_bytes(st, 14);
+            if (hb == 32) r.hash.assign((const char*)sqlite3_column_blob(st, 14), 32);
+            else if (hb != 0) elog::warn("Library book \"" + r.title + "\" has a stored hash of " + std::to_string(hb) + " bytes instead of 32: ignored, it will be recomputed");
+            r.fsize = sqlite3_column_int64(st, 15);
+            r.fmtime = sqlite3_column_int64(st, 16);
             auto a = authors.find(r.dbId);
             if (a != authors.end()) r.authors = a->second;
             auto t = tags.find(r.dbId);
@@ -536,6 +611,31 @@ long long countBooks() {
 }
 
 // ------------------------------------------------------------------ backups
+std::vector<long long> findIdsByHash(const std::string& digest) {
+    std::vector<long long> ids;
+    if (!g || digest.size() != 32) return ids;
+    const char* sql = "SELECT id FROM books WHERE epub_hash = ?1 ORDER BY id";
+    sqlite3_stmt* st = prep(sql);
+    if (!st) return ids;
+    sqlite3_bind_blob(st, 1, digest.data(), 32, SQLITE_TRANSIENT);
+    while (sqlite3_step(st) == SQLITE_ROW) ids.push_back(sqlite3_column_int64(st, 0));
+    sqlite3_reset(st);
+    return ids;
+}
+
+std::string explainHashLookup() {
+    std::string out;
+    if (!g) return out;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(g, "EXPLAIN QUERY PLAN SELECT id FROM books WHERE epub_hash = ?1", -1, &st, nullptr) == SQLITE_OK) {
+        std::string z(32, 'x');
+        sqlite3_bind_blob(st, 1, z.data(), 32, SQLITE_TRANSIENT);
+        while (sqlite3_step(st) == SQLITE_ROW) { const unsigned char* d = sqlite3_column_text(st, 3); if (d) out += std::string((const char*)d) + "\n"; }
+    }
+    if (st) sqlite3_finalize(st);
+    return out;
+}
+
 bool exportTo(const std::string& pathUtf8, std::string& err) {
     if (!g) { err = "no database"; return false; }
     std::error_code ec;

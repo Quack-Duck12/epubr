@@ -2,6 +2,7 @@
 #include <cctype>
 #include <cstring>
 #include <functional>
+#include <map>
 #include "fontlib.h"
 #include "log.h"
 #include "pathutil.h"
@@ -20,34 +21,50 @@ bool endsWith(const std::string& s, const char* e) {
 
 // The first source that can be read and decoded wins; the rest of the list is the stylesheet's own fallback order.
 // Formats stb_truetype cannot read are skipped by name here and refused by content in decodeFontData.
+// Stages, in the order they can fail: [format] unsupported container, [lookup] file not in the archive,
+// [restore] read or deobfuscate, [parse] reject by the font parser / registration.
 void registerFace(const FontFaceDecl& d, Epub& book, Fonts& fonts) {
     std::string key = d.family + (d.italic ? "|i|" : "|n|") + std::to_string(d.wlo) + "-" + std::to_string(d.whi) + "|";
     for (const FontSrc& s : d.src)
         key += (s.isData ? "data:" + std::to_string(s.bytes.size()) + ":" + std::to_string(std::hash<std::string>{}(s.bytes)) : s.path) + ";";
     if (fonts.hasBookFace(key)) return;
 
+    std::string desc = "@font-face \"" + d.family + "\" weight " + std::to_string(d.wlo) + (d.whi != d.wlo ? "-" + std::to_string(d.whi) : std::string()) + (d.italic ? " italic" : "");
+    elog::debug(desc + ": " + std::to_string(d.src.size()) + " source(s)");
+
     BookFaceSpec spec{d.family, d.wlo, d.whi, d.italic, key};
-    std::string why;
+    std::vector<std::string> reasons;
     for (const FontSrc& s : d.src) {
-        std::string lp = lowerAscii(s.path);
-        if (s.format == "woff2" || endsWith(lp, ".woff2")) { if (why.empty()) why = "WOFF2 is not supported"; continue; }
-        if (s.format == "embedded-opentype" || endsWith(lp, ".eot")) { if (why.empty()) why = "Embedded OpenType (.eot) is not supported"; continue; }
-        if (s.format == "svg" || endsWith(lp, ".svg")) { if (why.empty()) why = "SVG fonts are not supported"; continue; }
+        std::string lp = lowerAscii(s.path), shown = s.isData ? "data: URL (" + std::to_string(s.bytes.size()) + " bytes)" : "\"" + s.path + "\"";
+        if (s.format == "woff2" || endsWith(lp, ".woff2")) { reasons.push_back(shown + " [format] WOFF2 is not supported"); continue; }
+        if (s.format == "embedded-opentype" || endsWith(lp, ".eot")) { reasons.push_back(shown + " [format] Embedded OpenType (.eot) is not supported"); continue; }
+        if (s.format == "svg" || endsWith(lp, ".svg")) { reasons.push_back(shown + " [format] SVG fonts are not supported"); continue; }
         std::vector<unsigned char> bytes;
-        std::string err;
+        std::string err, from = shown;
         if (s.isData) bytes.assign(s.bytes.begin(), s.bytes.end());
         else {
             std::string path = book.findFont(s.path);
-            if (path.empty()) path = s.path;  // not declared in the manifest: try the archive itself
+            if (path.empty()) {
+                path = s.path;  // not declared in the manifest: try the archive itself
+                elog::debug(desc + ": " + shown + " is not a manifest font item, trying the archive path directly");
+            } else if (path != s.path) elog::debug(desc + ": " + shown + " resolved to manifest font \"" + path + "\"");
             std::string raw;
-            if (!book.readFont(path, raw, err)) { why = err; continue; }
+            if (!book.readFont(path, raw, err)) { reasons.push_back(shown + " [lookup/restore] " + err); continue; }
             bytes.assign(raw.begin(), raw.end());
+            from = "\"" + path + "\"";
         }
-        if (fonts.addBookFace(spec, std::move(bytes), err)) return;
-        why = err;
+        size_t n = bytes.size();
+        if (fonts.addBookFace(spec, std::move(bytes), err)) {
+            elog::info("Embedded font registered: family \"" + d.family + "\" weight " + std::to_string(d.wlo) + (d.whi != d.wlo ? "-" + std::to_string(d.whi) : std::string()) +
+                       (d.italic ? " italic" : "") + ", " + std::to_string(n) + " bytes from " + from);
+            return;
+        }
+        reasons.push_back(from + " [parse] " + err);
     }
     fonts.noteBookFaceFailed(key);  // text that asks for this family keeps the reader's own font
-    elog::warnOnce("bookfont:" + key, "Embedded font \"" + d.family + "\" not used: " + (why.empty() ? std::string("no usable source") : why));
+    std::string all;
+    for (auto& r : reasons) all += (all.empty() ? "" : "; ") + r;
+    elog::warnOnce("bookfont:" + key, "Embedded font \"" + d.family + "\" not used, text that asks for it keeps the reader's font: " + (all.empty() ? std::string("no usable source") : all));
 }
 
 // A family the book does not embed: ask the computer, then epubr's font folders. Looked up once per book (the answer,
@@ -92,10 +109,50 @@ void attach(DocEnv& env, Epub* book, Fonts& fonts, const bool* enabled, const bo
     env.fontFamily = [&fonts, enabled, useSystem, usePacked](const std::string& name) {
         if (!enabled || !*enabled) return 0;
         int id = fonts.bookFamily(name);
-        if (id > 0) return id;
+        if (id > 0) {
+            if (fonts.noteBookRequest(id) == 1) elog::debug("CSS font-family \"" + name + "\" resolves to the embedded font registered under that name");
+            return id;
+        }
         bool sys = useSystem && *useSystem, pk = usePacked && *usePacked;
-        return (sys || pk) ? resolveExternal(name, fonts, sys, pk) : 0;
+        id = (sys || pk) ? resolveExternal(name, fonts, sys, pk) : 0;
+        if (id > 0) fonts.noteBookRequest(id);
+        else elog::debug("CSS font-family \"" + name + "\": no embedded font" + (sys || pk ? ", no installed or epubr font" : "") + " by that name");
+        return id;
     };
+    env.fontFallback = [enabled](const std::string& list) {
+        if (!enabled || !*enabled) return;
+        elog::warnOnce("fontfb:" + list, "The book's CSS asks for font-family: " + list + " but none of the named fonts is embedded, installed or in epubr's font folders: the reader's own font is used");
+    };
+}
+
+void noteChapter(Fonts& fonts, const Chapter& ch, int chapter1, const std::string& path) {
+    std::map<int, size_t> byFam;
+    size_t total = 0;
+    for (const Block& b : ch.blocks) for (const Run& r : b.runs) { ++total; if (r.fam > 0) ++byFam[r.fam]; }
+    std::string list;
+    auto info = fonts.bookFamilies();
+    for (auto& f : byFam) {
+        bool first = f.first >= 1 && f.first <= (int)info.size() && info[f.first - 1].runs == 0;
+        std::string nm = f.first <= (int)info.size() ? info[f.first - 1].name : "?";
+        list += (list.empty() ? "" : ", ") + std::string("\"") + nm + "\" x" + std::to_string(f.second);
+        if (first) elog::info("Text uses the embedded font \"" + nm + "\": " + std::to_string(f.second) + " of " + std::to_string(total) + " text runs in chapter " + std::to_string(chapter1) + " (first use in this book)");
+        fonts.noteBookRuns(f.first, f.second);
+    }
+    if (byFam.empty() && !info.empty() && total > 0) {
+        std::string names;
+        for (auto& f : info) names += (names.empty() ? "" : ", ") + std::string("\"") + f.name + "\"";
+        elog::warnOnce("bookfont-idle:" + names, "Embedded font(s) " + names + " are loaded and ready, but none of chapter " + std::to_string(chapter1) +
+                       "'s text uses them: no style that applies to it names them in font-family (that is how the book is styled, not a loading problem). Later chapters may differ");
+    }
+    elog::debug("Chapter " + std::to_string(chapter1) + " \"" + path + "\": " + std::to_string(total) + " text runs, book fonts used: " + (list.empty() ? std::string("none (all runs use the reader's font)") : list));
+}
+
+void summarize(Fonts& fonts) {
+    for (auto& f : fonts.bookFamilies()) {
+        if (f.runs > 0) elog::info("Embedded font \"" + f.name + "\": requested by CSS " + std::to_string(f.requests) + " time(s), used by " + std::to_string(f.runs) + " text run(s) in the chapters read");
+        else if (f.requests > 0) elog::debug("Embedded font \"" + f.name + "\": requested by CSS " + std::to_string(f.requests) + " time(s) but no text run in the chapters read used it");
+        else elog::warn("Embedded font \"" + f.name + "\" loaded fine but no style in the chapters read uses it (no font-family value names it): the book's text keeps the reader's font");
+    }
 }
 
 }  // namespace bookfonts

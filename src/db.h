@@ -39,4 +39,6 @@ void pruneOrphans();                                        // authors, tags, ca
 bool exportTo(const std::string& pathUtf8, std::string& err);   // consistent copy of the database
 bool isLibraryFile(const std::string& pathUtf8);                 // does this file look like an epubr library?
 long long countBooks();
+std::vector<long long> findIdsByHash(const std::string& digest);   // ids of the books with this 32-byte SHA-256, through idx_books_epub_hash
+std::string explainHashLookup();                                   // the SQLite query plan of that lookup (tests check it names the index)
 }

@@ -1,4 +1,15 @@
 #include "log.h"
+#include <csignal>
+#include <deque>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -13,6 +24,11 @@ std::string g_path;
 std::unordered_set<std::string> g_once;
 const long long MAX_BYTES = 512 * 1024;
 std::string g_home, g_homeLower;
+bool g_debug = false;
+std::string g_ctx;
+int g_opSeq = 0;
+std::deque<std::string> g_crumbs;
+const size_t MAX_CRUMBS = 24;
 
 std::string lower(std::string s) { for (auto& c : s) c = (char)std::tolower((unsigned char)c); return s; }
 void findHome() {
@@ -87,15 +103,115 @@ void write(const char* level, const std::string& msg) {
     std::strftime(ts, sizeof ts, "%Y-%m-%d %H:%M:%S", &tmv);
     std::string line = scrub(msg);
     for (auto& c : line) if (c == '\n' || c == '\r') c = ' ';
+    if (line.size() > 1500) line = line.substr(0, 1500) + "...";   // never let one message flood the file
+    crumb(std::string(level) + " " + line);
     std::ofstream out(pu::toPath(g_path), std::ios::app | std::ios::binary);
-    if (out) out << ts << " [" << level << "] " << line << "\n";
+    if (out) out << ts << " [" << level << "] " << (g_ctx.empty() ? std::string() : "[" + scrub(g_ctx) + "] ") << line << "\n";
 }
+
+void crumb(const std::string& step) {
+    std::string t = step.size() > 200 ? step.substr(0, 200) + "..." : step;
+    g_crumbs.push_back(t);
+    while (g_crumbs.size() > MAX_CRUMBS) g_crumbs.pop_front();
+}
+std::string crumbs() {
+    std::string o;
+    for (auto& c : g_crumbs) o += (o.empty() ? "" : " > ") + c;
+    return o.empty() ? std::string("(none)") : o;
+}
+
+void setDebug(bool on) { g_debug = on; }
+bool debugOn() { return g_debug; }
+void setContext(const std::string& tag) { g_ctx = tag; }
 
 bool warnOnce(const std::string& key, const std::string& msg) {
     if (!g_once.insert(key).second) return false;
     warn(msg);
     return true;
 }
+
+bool errorOnce(const std::string& key, const std::string& msg) {
+    if (!g_once.insert(key).second) return false;
+    error(msg);
+    return true;
+}
+
+void clearOnce(const std::string& prefix) {
+    for (auto it = g_once.begin(); it != g_once.end();) it = it->compare(0, prefix.size(), prefix) == 0 ? g_once.erase(it) : std::next(it);
+}
+
+// ---------------------------------------------------------------- Op
+Op::Op(const std::string& name, const std::string& detail, bool routine) : id_(++g_opSeq), name_(name), t0_(std::chrono::steady_clock::now()), routine_(routine) {
+    elog::debug(line("start" + (detail.empty() ? std::string() : ": " + detail)));
+}
+std::string Op::line(const std::string& m) const { return "#" + std::to_string(id_) + " " + name_ + " " + m; }
+void Op::debug(const std::string& m) const { elog::debug("#" + std::to_string(id_) + " " + m); }
+void Op::info(const std::string& m) const { elog::info("#" + std::to_string(id_) + " " + m); }
+void Op::warn(const std::string& m) const { elog::warn("#" + std::to_string(id_) + " " + m); }
+void Op::error(const std::string& m) const { elog::error("#" + std::to_string(id_) + " " + m); }
+void Op::done(const std::string& detail) {
+    if (ended_) return;
+    ended_ = true;
+    long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0_).count();
+    std::string m = line("done in " + std::to_string(ms) + " ms" + (detail.empty() ? std::string() : ": " + detail));
+    if (routine_) elog::debug(m); else elog::info(m);
+}
+void Op::fail(const std::string& reason, const std::string& outcome) {
+    if (ended_) return;
+    ended_ = true;
+    long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0_).count();
+    elog::error(line("failed after " + std::to_string(ms) + " ms: " + reason + (outcome.empty() ? std::string() : " [" + outcome + "]")));
+}
+Op::~Op() {
+    if (!ended_) elog::warn(line("ended without a result (a code path did not report done or fail)"));
+}
+
+// ---------------------------------------------------------------- crash report
+static void writeCrash(const std::string& what) {
+    write("ERROR", "CRASH: " + what + " | last steps: " + crumbs());
+}
+#ifdef _WIN32
+static LONG WINAPI crashFilter(EXCEPTION_POINTERS* ep) {
+    char b[64];
+    std::string m = "Windows exception ";
+    if (ep && ep->ExceptionRecord) {
+        snprintf(b, sizeof b, "0x%08lX", (unsigned long)ep->ExceptionRecord->ExceptionCode);
+        m += b;
+        if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2) {
+            ULONG_PTR kind = ep->ExceptionRecord->ExceptionInformation[0];
+            snprintf(b, sizeof b, "0x%llX", (unsigned long long)ep->ExceptionRecord->ExceptionInformation[1]);
+            m += std::string(" (access violation: ") + (kind == 0 ? "reading" : kind == 1 ? "writing" : "executing") + " address " + b + ")";
+        }
+        void* addr = ep->ExceptionRecord->ExceptionAddress;
+        HMODULE mod = nullptr;
+        char name[MAX_PATH] = "";
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)addr, &mod) && mod) {
+            GetModuleFileNameA(mod, name, MAX_PATH);
+            snprintf(b, sizeof b, "+0x%llX", (unsigned long long)((char*)addr - (char*)mod));
+            std::string n = name;
+            size_t sl = n.find_last_of("\\/");
+            m += " at " + (sl == std::string::npos ? n : n.substr(sl + 1)) + b;
+        }
+    }
+    writeCrash(m);
+    return EXCEPTION_CONTINUE_SEARCH;   // Windows then ends the program as usual
+}
+void installCrashReport() { SetUnhandledExceptionFilter(crashFilter); }
+#else
+static void crashSignal(int sig) {
+    const char* n = sig == SIGSEGV ? "SIGSEGV (invalid memory access)" : sig == SIGABRT ? "SIGABRT (abort)" : sig == SIGFPE ? "SIGFPE (arithmetic error)" :
+                    sig == SIGILL ? "SIGILL (illegal instruction)" : "signal";
+    writeCrash(std::string("signal ") + std::to_string(sig) + " " + n);
+    std::signal(sig, SIG_DFL);
+    std::raise(sig);
+}
+void installCrashReport() {
+    for (int sig : {SIGSEGV, SIGABRT, SIGFPE, SIGILL}) std::signal(sig, crashSignal);
+#ifdef SIGBUS
+    std::signal(SIGBUS, crashSignal);
+#endif
+}
+#endif
 
 void clear() {
     if (g_path.empty()) return;

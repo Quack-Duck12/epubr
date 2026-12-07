@@ -26,6 +26,9 @@ struct Recent {
     long long dbId = 0;                    // row id in the database, 0 = not stored yet
     std::string sig{};                     // what was last written to the database
     int8_t miss = -1;                      // file check: -1 unknown, 0 present, 1 missing
+    std::string hash{};                    // SHA-256 of the whole .epub file: 32 raw bytes, empty until computed (hash.h)
+    long long fsize = 0, fmtime = 0;       // file size and modified time when the hash was computed: a change means "hash again"
+    int totalChapters = 0;                 // chapters (spine items) in the book, 0 = not known yet
 };
 
 // "Warhammer.Warhammer 40,000.Horus Heresy" -> its levels. A dot separates levels unless it is followed by a space

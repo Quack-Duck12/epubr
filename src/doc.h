@@ -72,6 +72,8 @@ struct DocEnv {
     // the id of a usable embedded family, or 0 if there is none; the parser walks a CSS font-family list with it.
     std::function<void(const FontFaceDecl&)> fontFace;
     std::function<int(const std::string& family)> fontFamily;
+    // Called when a CSS font-family list named fonts but none of them could be used (the text keeps the reader's font).
+    std::function<void(const std::string& list)> fontFallback;
 };
 
 // html: the chapter markup; dir: the chapter's folder inside the book (for resolving stylesheet and image paths)
