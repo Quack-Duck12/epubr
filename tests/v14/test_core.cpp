@@ -326,6 +326,18 @@ int main(int argc, char** argv) {
         CHECK(lg.find("step one: opening a book") != std::string::npos && lg.find("step two: parsing chapter 3") != std::string::npos, "log: the last steps before the crash");
     }
 
+    printf("[8] debug-only, once-only log lines\n");
+    {
+        elog::setDebug(false);
+        bool a = elog::debugOnce("t8:key", "never written while detailed logging is off");
+        elog::setDebug(true);
+        bool b1 = elog::debugOnce("t8:key", "written once"), b2 = elog::debugOnce("t8:key", "written once");
+        CHECK(!a && b1 && !b2, "debugOnce writes nothing when detailed logging is off, and each key only once");
+        CHECK(!logHas("never written while detailed logging is off") && logHas("written once"), "and the file agrees");
+        elog::clearOnce("t8:");
+        CHECK(elog::debugOnce("t8:key", "written again after clearOnce"), "clearOnce lets a new book report again");
+    }
+
     printf("\n%d passed, %d failed\n", passes, fails);
     return fails ? 1 : 0;
 }

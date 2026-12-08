@@ -71,8 +71,9 @@ public:
     void noteBookFaceFailed(const std::string& key) { bookKeys.insert(key); }
     int bookFamily(const std::string& lowerName) const;   // id (>= 1) of a registered family, 0 if none
     // for diagnostics: how often text asked for each registered family
-    struct BookFamInfo { std::string name; size_t faces = 0, requests = 0, runs = 0; };
+    struct BookFamInfo { std::string name; size_t faces = 0, requests = 0, runs = 0; std::string origin; };   // origin: "" = embedded in the book
     std::vector<BookFamInfo> bookFamilies() const;
+    void setBookFamilyOrigin(int id, const std::string& origin);   // not embedded: found among installed fonts / epubr's folders
     size_t noteBookRequest(int id);                        // a CSS font-family resolved to this family; returns the running count
     void noteBookRuns(int id, size_t n);                   // n text runs of a parsed chapter use this family
     void clearBookFonts();                                 // the book closed: release every embedded face
@@ -92,7 +93,7 @@ private:
     int penX = 1, penY = 1, rowH = 0;
 
     struct BookEntry { std::shared_ptr<Face> face; int uid; int wlo, whi; bool italic; };
-    struct BookFam { std::string name; std::vector<BookEntry> e; int pick[4] = {-1, -1, -1, -1}; size_t requests = 0, runs = 0; };
+    struct BookFam { std::string name; std::vector<BookEntry> e; int pick[4] = {-1, -1, -1, -1}; size_t requests = 0, runs = 0; std::string origin; };
     std::vector<BookFam> book;
     std::unordered_set<std::string> bookKeys;
     std::unordered_map<uint64_t, std::vector<std::shared_ptr<Face>>> bookByHash;  // identical files are loaded once

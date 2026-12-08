@@ -136,6 +136,13 @@ bool errorOnce(const std::string& key, const std::string& msg) {
     return true;
 }
 
+bool debugOnce(const std::string& key, const std::string& msg) {
+    if (!g_debug) return false;
+    if (!g_once.insert(key).second) return false;
+    debug(msg);
+    return true;
+}
+
 void clearOnce(const std::string& prefix) {
     for (auto it = g_once.begin(); it != g_once.end();) it = it->compare(0, prefix.size(), prefix) == 0 ? g_once.erase(it) : std::next(it);
 }

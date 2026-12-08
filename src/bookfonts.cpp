@@ -93,11 +93,16 @@ int resolveExternal(const std::string& name, Fonts& fonts, bool sys, bool packed
         if (fonts.addBookFace(spec, std::move(bytes), err)) ++loaded;
         else elog::warnOnce("extfont:" + key, "Font file " + f.path + " not used: " + err);
     }
-    if (loaded)
-        elog::warnOnce("extfam:" + name + (fromSys ? "|s" : "|p"),
-                       "Font \"" + name + "\" is not in the book: using " + (matched == name ? std::string("the") : "\"" + matched + "\", a substitute from the") +
-                       (fromSys ? " installed fonts" : " epubr font folders"));
-    return fonts.bookFamily(name);
+    int id = fonts.bookFamily(name);
+    if (loaded && id > 0) {
+        const char* where = fromSys ? "installed font" : "epubr folder font";
+        fonts.setBookFamilyOrigin(id, where);
+        if (matched == name)   // exactly what the book asked for, just not packed in it: the feature working, not a fallback
+            elog::info("Font \"" + name + "\" is not embedded in the book: using the " + where + " of that name");
+        else   // a different font standing in for it
+            elog::warnOnce("extfam:" + name + (fromSys ? "|s" : "|p"), "Font \"" + name + "\" is not embedded in the book and not available as such: using \"" + matched + "\", a substitute from the " + (fromSys ? "installed fonts" : "epubr font folders") + " [fallback]");
+    }
+    return id;
 }
 
 }  // namespace
@@ -110,13 +115,13 @@ void attach(DocEnv& env, Epub* book, Fonts& fonts, const bool* enabled, const bo
         if (!enabled || !*enabled) return 0;
         int id = fonts.bookFamily(name);
         if (id > 0) {
-            if (fonts.noteBookRequest(id) == 1) elog::debug("CSS font-family \"" + name + "\" resolves to the embedded font registered under that name");
+            if (fonts.noteBookRequest(id) == 1 && elog::debugOn()) elog::debug("CSS font-family \"" + name + "\" resolves to the font registered under that name");
             return id;
         }
         bool sys = useSystem && *useSystem, pk = usePacked && *usePacked;
         id = (sys || pk) ? resolveExternal(name, fonts, sys, pk) : 0;
         if (id > 0) fonts.noteBookRequest(id);
-        else elog::debug("CSS font-family \"" + name + "\": no embedded font" + (sys || pk ? ", no installed or epubr font" : "") + " by that name");
+        else if (elog::debugOn()) elog::debugOnce("cssfam:" + name, "CSS font-family \"" + name + "\": no embedded font" + (sys || pk ? ", no installed or epubr font" : "") + " by that name (reported once per book)");
         return id;
     };
     env.fontFallback = [enabled](const std::string& list) {
@@ -135,13 +140,15 @@ void noteChapter(Fonts& fonts, const Chapter& ch, int chapter1, const std::strin
         bool first = f.first >= 1 && f.first <= (int)info.size() && info[f.first - 1].runs == 0;
         std::string nm = f.first <= (int)info.size() ? info[f.first - 1].name : "?";
         list += (list.empty() ? "" : ", ") + std::string("\"") + nm + "\" x" + std::to_string(f.second);
-        if (first) elog::info("Text uses the embedded font \"" + nm + "\": " + std::to_string(f.second) + " of " + std::to_string(total) + " text runs in chapter " + std::to_string(chapter1) + " (first use in this book)");
+        std::string what = f.first <= (int)info.size() && !info[f.first - 1].origin.empty() ? info[f.first - 1].origin : "embedded font";
+        if (first) elog::info("Text uses the " + what + " \"" + nm + "\": " + std::to_string(f.second) + " of " + std::to_string(total) + " text runs in chapter " + std::to_string(chapter1) + " (first use in this book)");
         fonts.noteBookRuns(f.first, f.second);
     }
     if (byFam.empty() && !info.empty() && total > 0) {
         std::string names;
         for (auto& f : info) names += (names.empty() ? "" : ", ") + std::string("\"") + f.name + "\"";
-        elog::warnOnce("bookfont-idle:" + names, "Embedded font(s) " + names + " are loaded and ready, but none of chapter " + std::to_string(chapter1) +
+        // chapter by chapter this is normal (covers, contents, copyright pages): the verdict is the summary when the book closes
+        elog::debugOnce("bookfont-idle:" + std::to_string(chapter1) + names, "Embedded font(s) " + names + " are loaded and ready, but none of chapter " + std::to_string(chapter1) +
                        "'s text uses them: no style that applies to it names them in font-family (that is how the book is styled, not a loading problem). Later chapters may differ");
     }
     elog::debug("Chapter " + std::to_string(chapter1) + " \"" + path + "\": " + std::to_string(total) + " text runs, book fonts used: " + (list.empty() ? std::string("none (all runs use the reader's font)") : list));
@@ -149,9 +156,10 @@ void noteChapter(Fonts& fonts, const Chapter& ch, int chapter1, const std::strin
 
 void summarize(Fonts& fonts) {
     for (auto& f : fonts.bookFamilies()) {
-        if (f.runs > 0) elog::info("Embedded font \"" + f.name + "\": requested by CSS " + std::to_string(f.requests) + " time(s), used by " + std::to_string(f.runs) + " text run(s) in the chapters read");
-        else if (f.requests > 0) elog::debug("Embedded font \"" + f.name + "\": requested by CSS " + std::to_string(f.requests) + " time(s) but no text run in the chapters read used it");
-        else elog::warn("Embedded font \"" + f.name + "\" loaded fine but no style in the chapters read uses it (no font-family value names it): the book's text keeps the reader's font");
+        std::string what = f.origin.empty() ? "Embedded font" : (f.origin == "installed font" ? "Installed font" : "Epubr folder font");
+        if (f.runs > 0) elog::info(what + " \"" + f.name + "\": requested by CSS " + std::to_string(f.requests) + " time(s), used by " + std::to_string(f.runs) + " text run(s) in the chapters read");
+        else if (f.requests > 0) elog::debug(what + " \"" + f.name + "\": requested by CSS " + std::to_string(f.requests) + " time(s) but no text run in the chapters read used it");
+        else elog::info(what + " \"" + f.name + "\" loaded fine but no style in the chapters read uses it (no font-family value names it): the book's text keeps the reader's font in those chapters");
     }
 }
 

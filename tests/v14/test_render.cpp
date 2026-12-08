@@ -7,6 +7,7 @@
 #include <sstream>
 #include "raylib.h"
 #include "bookfonts.h"
+#include "fontlib.h"
 #include "layout.h"
 #include "log.h"
 
@@ -96,7 +97,8 @@ int main() {
     CHECK(famOfFirst(u.chs[0], Block::Para) == 0 && famOfFirst(u.chs[0], Block::Heading) == 0, "every run keeps the reader's font, as the CSS asks (font-family: inherit)");
     CHECK(logHas("none of chapter 1's text uses them") && logHas("that is how the book is styled, not a loading problem"), "log: says exactly why the default font is shown");
     bookfonts::summarize(F);
-    CHECK(logHas("loaded fine but no style in the chapters read uses it"), "log: WARN at book close for each declared-but-unused font");
+    CHECK(logHas("loaded fine but no style in the chapters read uses it"), "log: a summary line at book close for each declared-but-unused font");
+    CHECK(!logHas("[WARN ] Embedded font"), "and it is INFO, not WARN: a font the book never names is how the book is styled, not a problem");
 
     printf("[3] font-family: inherit must keep the parent's embedded font\n");
     {
@@ -150,6 +152,37 @@ int main() {
         F.draw(jb.data(), (int)jb.size(), 10, 80, 0, 20, BLACK, 0);
         F.flush(); EndDrawing();
         CHECK(true, "drawing every prefix of it and a block of invalid UTF-8 completed");
+    }
+
+    printf("[6] the log stays readable and says what it means\n");
+    {
+        Book b; open(F, "epubs/alpha-like.epub", b);
+        Epub* e = b.epub.get();
+        std::string para;
+        for (int i = 0; i < 60; ++i) para += "<p style=\"font-family:'Bembo Std', serif\">paragraph " + std::to_string(i) + "</p>";
+        auto parse = [&](const std::string& body, Chapter& ch) {
+            auto css = makeCssCache(); DocEnv env;
+            env.read = [e](const std::string& p, std::string& out) { return e->read(p, out); };
+            env.css = css.get();
+            bookfonts::attach(env, e, F, &g_on, &g_sys, &g_pack);
+            parseChapter("<html><body>" + body + "</body></html>", "", ch, env);
+        };
+        Chapter c1; parse(para, c1);
+        std::string lg = logText(), key = "CSS font-family \"bembo std\": no embedded font";
+        size_t n = 0, pos = 0;
+        while ((pos = lg.find(key, pos)) != std::string::npos) { ++n; pos += key.size(); }
+        CHECK(n == 1, "60 paragraphs naming a font nobody has produce ONE debug line, not 60");
+
+        g_pack = true;
+        fontlib::setPackedFolders({"../../assets/fonts"});
+        Chapter c2; parse("<p style=\"font-family:'Comic Sans MS'\">stand-in</p><p style=\"font-family:'Comic Relief'\">exact</p>", c2);
+        bookfonts::noteChapter(F, c2, 99, "x.html");
+        CHECK(logHas("[WARN ] Font \"comic sans ms\" is not embedded in the book and not available as such: using \"comic relief\""), "a substitute font is a WARN (a fallback), and names what stands in");
+        CHECK(logHas("[INFO ] Font \"comic relief\" is not embedded in the book: using the epubr folder font of that name"), "the exact font found outside the book is an INFO (the feature working)");
+        CHECK(logHas("Text uses the epubr folder font \"comic sans ms\"") && !logHas("Text uses the embedded font \"comic sans ms\""), "a font from epubr's folders is not called embedded");
+        bookfonts::summarize(F);
+        CHECK(logHas("Epubr folder font \"comic relief\"") , "the close-of-book summary uses the same words");
+        g_pack = false;
     }
 
     printf("\n%d passed, %d failed\n", passes, fails);

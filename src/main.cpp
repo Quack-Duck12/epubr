@@ -927,7 +927,7 @@ void openChapter(int idx, float frac = 0, const std::string& frag = "", bool end
         else A.scroll = A.target = A.maxScroll;
     }
     A.dirty = true;
-    op.done("height=" + std::to_string((int)A.lay.height) + "px, " + std::to_string(A.maxScroll > 0 ? 1 + (int)(A.lay.height / std::max(1.0f, A.maxScroll)) : 1) + " screen(s)");
+    op.done("height=" + std::to_string((int)A.lay.height) + "px, " + std::to_string(std::max(1, (int)std::ceil(A.lay.height / std::max(1.0f, A.viewH)))) + " screen(s) of " + std::to_string((int)A.viewH) + "px");
 }
 
 void gotoChapter(int idx, bool end = false) {
@@ -995,7 +995,7 @@ bool openBookImpl(const std::string& argPath) {
     if (A.book) bookfonts::summarize(A.fonts);   // the book being left: what its embedded fonts did
     A.book = std::move(nb);
     elog::setContext("book \"" + A.book->title + "\"");
-    for (const char* k : {"bookfont:", "bookfont-idle:", "fontfb:", "extfam:", "extfont:", "uid-"}) elog::clearOnce(k);
+    for (const char* k : {"bookfont:", "bookfont-idle:", "fontfb:", "extfam:", "extfont:", "uid-", "cssfam:"}) elog::clearOnce(k);
     A.bookPath = path;
     A.bookBytes = pu::fileSize(path);
     A.pageModel = pages::build(A.book->csizes);
@@ -2976,12 +2976,24 @@ const Texture2D* coverTex(Recent& e) {
     return t.id ? &c.t : nullptr;
 }
 
-void evictCovers() {  // keep GPU memory bounded on huge libraries
+// Keeps GPU memory bounded on huge libraries: when more than COVER_CACHE covers are loaded, the least recently drawn go
+// first (a cover drawn last frame is never dropped). Dropping them in map order instead made covers that were still
+// wanted reload, and every reload re-reads the book and decodes its cover again.
+void evictCovers() {
+    const int COVER_CACHE = 160;
+    std::vector<std::pair<long long, std::string>> byAge;
+    for (auto& kv : A.covers) if (kv.second.t.id && kv.second.used + 1 < A.frame) byAge.emplace_back((long long)kv.second.used, kv.first);
     int loaded = 0;
     for (auto& kv : A.covers) if (kv.second.t.id) ++loaded;
-    for (auto it = A.covers.begin(); it != A.covers.end() && loaded > 60;) {
-        if (it->second.t.id && it->second.used + 1 < A.frame) { UnloadTexture(it->second.t); it = A.covers.erase(it); --loaded; }
-        else ++it;
+    if (loaded <= COVER_CACHE) return;
+    std::sort(byAge.begin(), byAge.end());
+    for (auto& a : byAge) {
+        if (loaded <= COVER_CACHE) break;
+        auto it = A.covers.find(a.second);
+        if (it == A.covers.end()) continue;
+        UnloadTexture(it->second.t);
+        A.covers.erase(it);
+        --loaded;
     }
 }
 

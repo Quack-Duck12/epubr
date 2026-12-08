@@ -33,6 +33,7 @@ inline void warn(const std::string& m) { write("WARN ", m); }
 inline void error(const std::string& m) { write("ERROR", m); }
 bool warnOnce(const std::string& key, const std::string& msg);   // each key is logged once per run; true if it was logged now
 bool errorOnce(const std::string& key, const std::string& msg);
+bool debugOnce(const std::string& key, const std::string& msg);   // DEBUG, each key once per run (and only built into a line when detailed logging is on)
 void clearOnce(const std::string& keyPrefix);                    // lets the keys that start with this be logged again (a new book)
 void clear();
 
