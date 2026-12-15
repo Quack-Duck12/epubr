@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = '1.0.0',
+    [string]$Version = '14.3.1',
     [switch]$SkipCompile,
     [switch]$NoPortableZip
 )
@@ -11,7 +11,7 @@ $DistRoot = Join-Path $ProjectRoot 'dist'
 $StageDir = Join-Path $DistRoot 'epubr'
 $ExePath = Join-Path $ProjectRoot 'epubr.exe'
 $WxsPath = Join-Path $PSScriptRoot 'Package.wxs'
-$MsiPath = Join-Path $DistRoot "epubr-$Version-x64.msi"
+$MsiPath = Join-Path $DistRoot "epubr-$Version-windows-x64.msi"
 
 function Require-Command([string]$Name, [string]$Hint) {
     if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) {
@@ -109,10 +109,15 @@ finally {
 }
 
 if (-not $NoPortableZip) {
-    $ZipPath = Join-Path $DistRoot "epubr-$Version-portable-x64.zip"
+    $ZipPath = Join-Path $DistRoot "epubr-$Version-portable-windows-x64.zip"
     if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
     Compress-Archive -Path (Join-Path $StageDir '*') -DestinationPath $ZipPath -CompressionLevel Optimal
     Write-Host "Portable ZIP: $ZipPath" -ForegroundColor Green
+}
+
+# Remove temporary staging directory.
+if (Test-Path $StageDir) {
+    Remove-Item $StageDir -Recurse -Force
 }
 
 Write-Host "MSI installer: $MsiPath" -ForegroundColor Green

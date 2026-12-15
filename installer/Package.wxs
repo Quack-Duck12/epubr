@@ -4,7 +4,7 @@
   <Package
       Name="epubr"
       Manufacturer="epubr"
-      Version="1.0.0"
+      Version="14.3.1"
       UpgradeCode="a9d5f9e3-0b1d-49aa-80d2-d0de245d20b4"
       Scope="perMachine"
       InstallerVersion="500"
