@@ -5,6 +5,7 @@ on:
   push:
     tags:
       - "v*"
+      - "V*"
   # Lets you also run it by hand from the Actions tab
   workflow_dispatch:
     inputs:
@@ -13,7 +14,7 @@ on:
         required: true
 
 env:
-  # The tag, e.g. v14.3.1. The build scripts get it without the leading "v".
+  # The tag as typed, e.g. v1, V1.2 or v14.3.1 (the release keeps this name).
   TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
 jobs:
@@ -35,6 +36,19 @@ jobs:
       - name: Check out the code
         uses: actions/checkout@v4
 
+      - name: Work out the version number from the tag
+        shell: bash
+        run: |
+          v="${TAG#[vV]}"
+          if ! [[ "$v" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+            echo "::error::Tag '$TAG' cannot be used. Use v or V followed by 1 to 3 numbers, e.g. v1, V1.2 or v1.2.3"
+            exit 1
+          fi
+          IFS=. read -r a b c <<< "$v"
+          VERSION="${a}.${b:-0}.${c:-0}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Tag $TAG -> version $VERSION"
+
       # ---------------- Linux ----------------
       - name: Install Linux build dependencies
         if: matrix.name == 'linux'
@@ -54,7 +68,7 @@ jobs:
       - name: Build (Linux)
         if: matrix.name == 'linux'
         shell: bash
-        run: bash installer/build-linux.sh -v "${TAG#v}"
+        run: bash installer/build-linux.sh -v "$VERSION"
 
       # ---------------- Windows ----------------
       - name: Check MinGW toolchain (Windows)
@@ -76,7 +90,7 @@ jobs:
       - name: Build (Windows)
         if: matrix.name == 'windows'
         shell: pwsh
-        run: ./installer/build.ps1 -Version ($env:TAG -replace '^v', '')
+        run: ./installer/build.ps1 -Version $env:VERSION
 
       # Upload only the release files from dist/.
       - name: Upload build outputs
