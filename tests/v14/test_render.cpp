@@ -2,12 +2,16 @@
 // a drawn word uses. Includes a book built like "The Alpha's Pen Pal": Adobe-obfuscated CinzelRegular / YoungSerifRegular.
 #include <cstdio>
 #include <filesystem>
+#include <cstdlib>
 #include <fstream>
 #include <memory>
 #include <sstream>
 #include "raylib.h"
 #include "bookfonts.h"
 #include "fontlib.h"
+#include "imgdecode.h"
+#include "shapes.h"
+#include "winscale.h"
 #include "layout.h"
 #include "log.h"
 
@@ -183,6 +187,35 @@ int main() {
         bookfonts::summarize(F);
         CHECK(logHas("Epubr folder font \"comic relief\"") , "the close-of-book summary uses the same words");
         g_pack = false;
+    }
+
+    printf("[7] drawing that must not depend on the raylib version\n");
+    {
+        auto px = [&](Image& im, int x, int y) { Color c = GetImageColor(im, x, y); return (int)c.r + c.g + c.b; };   // 0 black .. 765 white
+        BeginDrawing(); ClearBackground(WHITE);
+        rrl(Rectangle{100, 100, 200, 60}, 8, 1, BLACK);        // an outline around this rectangle
+        rr(Rectangle{100, 200, 200, 60}, 8, BLACK);            // a filled one
+        rrl(Rectangle{400, 100, 200, 60}, 8, 3, BLACK);        // a thicker outline
+        F.flush(); Image im = LoadImageFromScreen(); EndDrawing();
+        CHECK(px(im, 99, 130) < 200 && px(im, 98, 130) > 700 && px(im, 101, 130) > 700, "outline: the 1 px line is just OUTSIDE the rectangle (x = 99), as with raylib 5.x");
+        CHECK(px(im, 200, 99) < 200 && px(im, 200, 98) > 700 && px(im, 200, 101) > 700, "outline: same at the top edge");
+        CHECK(px(im, 300, 130) < 200 && px(im, 299, 130) > 700, "outline: and at the right edge (x = 300), so the rectangle is surrounded, not shrunk");
+        CHECK(px(im, 397, 130) < 200 && px(im, 398, 130) < 200 && px(im, 399, 130) < 200 && px(im, 396, 130) > 700 && px(im, 400, 130) > 700, "a 3 px outline occupies exactly the 3 pixels outside the rectangle (x = 397..399)");
+        CHECK(px(im, 200, 230) < 50 && px(im, 99, 230) > 700 && px(im, 301, 230) > 700, "filled: exactly the rectangle");
+        UnloadImage(im);
+
+        std::ifstream f("pics/photo.jpg", std::ios::binary); std::stringstream ss; ss << f.rdbuf(); std::string jpg = ss.str();
+        DecodedImage d; std::string err;
+        bool ok = decodeImage((const unsigned char*)jpg.data(), jpg.size(), d, err);
+        Image gi{}; Texture2D t{};
+        if (ok) { gi.data = d.pixels; gi.width = d.width; gi.height = d.height; gi.mipmaps = 1; gi.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8; t = LoadTextureFromImage(gi); }
+        CHECK(ok && t.id != 0 && t.width == 240 && t.height == 160, "a JPEG decoded by the program becomes a texture, even when raylib itself was built without JPEG");
+        if (t.id) UnloadTexture(t);
+        if (ok) UnloadImage(gi);
+
+        setenv("EPUBR_SCALE", "1.5", 1);
+        CHECK(windowScale() == 1.5f, "EPUBR_SCALE overrides the display scale");
+        unsetenv("EPUBR_SCALE");
     }
 
     printf("\n%d passed, %d failed\n", passes, fails);

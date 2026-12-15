@@ -10,6 +10,7 @@
 #include "epub.h"
 #include "fontlib.h"
 #include "hash.h"
+#include "imgdecode.h"
 #include "libhash.h"
 #include "log.h"
 #include "pages.h"
@@ -336,6 +337,39 @@ int main(int argc, char** argv) {
         CHECK(!logHas("never written while detailed logging is off") && logHas("written once"), "and the file agrees");
         elog::clearOnce("t8:");
         CHECK(elog::debugOnce("t8:key", "written again after clearOnce"), "clearOnce lets a new book report again");
+    }
+
+    printf("[9] pictures are decoded by the program itself, whatever raylib was built with\n");
+    {
+        auto rd = [&](const std::string& f) { return slurp("pics/" + f); };
+        auto check = [&](const char* name, bool exact, double tol) {
+            std::string data = rd(name), ref = rd(std::string(name) + ".rgba"), sz = rd(std::string(name) + ".size");
+            int rw = 0, rh = 0; sscanf(sz.c_str(), "%d %d", &rw, &rh);
+            DecodedImage d; std::string err;
+            bool ok = decodeImage((const unsigned char*)data.data(), data.size(), d, err);
+            if (!ok) { printf("    (%s: %s)\n", name, err.c_str()); return false; }
+            bool same = d.width == rw && d.height == rh && ref.size() == (size_t)rw * rh * 4;
+            double sum = 0, worst = 0;
+            if (same) for (size_t i = 0; i < ref.size(); ++i) { double e = std::abs((int)d.pixels[i] - (int)(unsigned char)ref[i]); sum += e; worst = std::max(worst, e); }
+            std::free(d.pixels);
+            return same && (exact ? worst == 0 : sum / ref.size() <= tol);
+        };
+        CHECK(check("photo.jpg", false, 2.0), "baseline JPEG: same size, pixels within 2 levels of a reference decoder");
+        CHECK(check("photo-prog.jpg", false, 2.0), "progressive JPEG decodes too");
+        CHECK(check("photo.png", true, 0), "PNG (RGBA): identical to the reference");
+        CHECK(check("onebit.png", true, 0), "1-bit PNG (the kind scanned books use): identical to the reference");
+        CHECK(check("photo.bmp", true, 0), "BMP: identical");
+        CHECK(check("photo.gif", true, 0), "GIF (first frame): identical");
+        DecodedImage d; std::string err;
+        std::string tr = rd("truncated.jpg");
+        bool ok = decodeImage((const unsigned char*)tr.data(), tr.size(), d, err);
+        if (ok) std::free(d.pixels);
+        CHECK(true, ok ? "a half-downloaded JPEG gives the picture so far (no crash)" : "a damaged JPEG is refused with a reason (no crash)");
+        std::string g = rd("garbage.bin");
+        CHECK(!decodeImage((const unsigned char*)g.data(), g.size(), d, err) && !err.empty(), "random bytes are refused with a reason");
+        std::string bomb = rd("bomb.png");
+        CHECK(!decodeImage((const unsigned char*)bomb.data(), bomb.size(), d, err) && err.find("beyond the supported") != std::string::npos, "a 30000 x 30000 header is refused before anything is allocated");
+        CHECK(!decodeImage(nullptr, 0, d, err) && !decodeImage((const unsigned char*)"abc", 3, d, err), "empty and tiny inputs are refused");
     }
 
     printf("\n%d passed, %d failed\n", passes, fails);

@@ -97,3 +97,32 @@ build("missing-font", idents=[("uuid_id", UUID)], unique_attr="uuid_id", enc=Non
 build("case-mismatch", idents=[("uuid_id", UUID)], unique_attr="uuid_id", enc=[("Fonts/00001.ttf", ALG_ADOBE), ("fonts/00002.ttf", ALG_ADOBE)],
       fonts={"fonts/00001.ttf": adobe(F1, UUID), "fonts/00002.ttf": adobe(F2, UUID)}, css=USE_CSS)
 print("fixtures written to", OUT, sorted(os.listdir(OUT)))
+
+
+# ---------------------------------------------------------------- pictures for the image decoder tests
+import struct, zlib
+from PIL import Image, ImageDraw
+PICS = os.path.join(HERE, "pics"); os.makedirs(PICS, exist_ok=True)
+im = Image.new("RGB", (240, 160))
+dr = ImageDraw.Draw(im)
+for y in range(160):
+    dr.line([(0, y), (239, y)], fill=(y * 255 // 159, 80, 255 - y * 255 // 159))
+dr.ellipse((60, 30, 180, 130), outline=(255, 255, 0), width=6)
+dr.rectangle((10, 10, 70, 50), fill=(0, 200, 0))
+def save(name, img, **kw):
+    path = os.path.join(PICS, name); img.save(path, **kw)
+    ref = Image.open(path).convert("RGBA")           # what a reference decoder (PIL) makes of the same bytes
+    open(path + ".rgba", "wb").write(ref.tobytes()); open(path + ".size", "w").write(f"{ref.width} {ref.height}")
+save("photo.jpg", im, quality=90)
+save("photo-prog.jpg", im, quality=85, progressive=True)
+save("photo.png", im.convert("RGBA"))
+save("onebit.png", im.convert("L").point(lambda v: 255 if v > 110 else 0).convert("1"))
+save("photo.bmp", im)
+save("photo.gif", im.convert("P", palette=Image.ADAPTIVE, colors=64))
+raw = open(os.path.join(PICS, "photo.jpg"), "rb").read()
+open(os.path.join(PICS, "truncated.jpg"), "wb").write(raw[: len(raw) // 2])
+open(os.path.join(PICS, "garbage.bin"), "wb").write(bytes((i * 37 + 11) & 255 for i in range(4096)))
+def chunk(t, d): c = struct.pack(">I", len(d)) + t + d; return c + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+bomb = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 30000, 30000, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\x00" * 16)) + chunk(b"IEND", b"")
+open(os.path.join(PICS, "bomb.png"), "wb").write(bomb)
+print("pictures written to", PICS)

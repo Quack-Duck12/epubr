@@ -28,6 +28,9 @@
 #include "bookfonts.h"
 #include "fontlib.h"
 #include "hash.h"
+#include "imgdecode.h"
+#include "winscale.h"
+#include "shapes.h"
 #include "libhash.h"
 #include "pages.h"
 #include "db.h"
@@ -78,6 +81,7 @@ struct App {
     float spacing = 1.5f;
     bool smooth = true, pinBar = false;
     bool debugLog = false;      // detailed (DEBUG) lines in the log
+    int cursor = -1;            // the mouse cursor currently set (SetMouseCursor creates an object each call)
     int alignMode = 0;          // text alignment: 0 follow the book, 1 justify, 2 left
     int lineMode = 0;           // line spacing: 0 follow the book's line-height (spacing is the fallback), 1 always use spacing
     int dualMode = 2;  // 0 single page, 1 dual page, 2 auto (dual while fullscreen)
@@ -795,6 +799,21 @@ bool imgDims(const std::string& path, int& w, int& h) {
     return w > 0;
 }
 
+// A picture from memory as a raylib Image, decoded by the program's own decoder (imgdecode.h) rather than raylib's, whose
+// supported formats depend on how the library was built (raylib 6.x leaves JPEG out by default).
+static Image loadPicture(const unsigned char* data, size_t size, std::string* why) {
+    DecodedImage d;
+    std::string err;
+    if (!decodeImage(data, size, d, err)) { if (why) *why = err; return Image{}; }
+    Image im{};
+    im.data = d.pixels;
+    im.width = d.width;
+    im.height = d.height;
+    im.mipmaps = 1;
+    im.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+    return im;
+}
+
 const Texture2D* imgTexture(const std::string& path) {
     auto it = A.imgTex.find(path);
     if (it == A.imgTex.end()) {
@@ -803,9 +822,10 @@ const Texture2D* imgTexture(const std::string& path) {
         int w, h;
         if (A.book && A.book->read(path, data)) {
             if (const char* ext = imageInfo(data, w, h)) {
-                Image im = LoadImageFromMemory(ext, (const unsigned char*)data.data(), (int)data.size());
+                std::string why;
+                Image im = loadPicture((const unsigned char*)data.data(), data.size(), &why);
                 if (im.data) { t = LoadTextureFromImage(im); UnloadImage(im); SetTextureFilter(t, TEXTURE_FILTER_BILINEAR); if (!t.id) elog::warnOnce("imgtex:" + path, "Image \"" + path + "\" decoded (" + std::to_string(im.width) + "x" + std::to_string(im.height) + ") but could not be uploaded to the graphics card: the image is left out"); }
-                else elog::warnOnce("imgdec:" + path, "Image \"" + path + "\" (" + std::to_string(data.size()) + " bytes, " + ext + ") could not be decoded: the image is left out");
+                else elog::warnOnce("imgdec:" + path, "Image \"" + path + "\" (" + std::to_string(data.size()) + " bytes, " + ext + ") could not be decoded: " + why + " [the image is left out]");
             } else elog::warnOnce("imgfmt:" + path, "Image \"" + path + "\" (" + std::to_string(data.size()) + " bytes) is not a format the reader can show (PNG, JPEG, GIF, BMP): the image is left out");
         } else if (A.book) elog::warnOnce("imgmissing:" + path, "Image \"" + path + "\" is not in the book: the image is left out");
         it = A.imgTex.emplace(path, t).first;
@@ -827,7 +847,7 @@ void runFind(bool jump);
 void metrics() {
     A.W = GetScreenWidth();
     A.H = GetScreenHeight();
-    A.dpi = std::clamp(GetWindowScaleDPI().x, 1.0f, 4.0f);
+    A.dpi = std::clamp(windowScale(), 1.0f, 4.0f);
     A.bodyPx = (int)std::lround(A.fontPt * A.dpi);
     A.uiPx = (int)std::lround(14 * A.dpi);
     A.footerH = A.uiPx * 2.3f;
@@ -2082,14 +2102,6 @@ void changeSize(int pt) {
 // ---------------------------------------------------------------- drawing helpers
 void fill(float x, float y, float w, float h, Color c) { DrawRectangleRec(Rectangle{x, y, w, h}, c); }
 
-void rr(Rectangle r, float rad, Color c) {
-    if (r.width <= 0 || r.height <= 0) return;
-    DrawRectangleRounded(r, std::min(1.0f, rad * 2 / std::min(r.width, r.height)), 8, c);
-}
-void rrl(Rectangle r, float rad, float th, Color c) {
-    if (r.width <= 0 || r.height <= 0) return;
-    DrawRectangleRoundedLinesEx(r, std::min(1.0f, rad * 2 / std::min(r.width, r.height)), 8, th, c);
-}
 
 float baselineIn(float y, float h, int style, int px) {
     float asc = A.fonts.ascent(style, px), desc = A.fonts.descent(style, px);
@@ -2961,14 +2973,15 @@ const Texture2D* coverTex(Recent& e) {
         if (!ep.coverPath.empty() && ep.read(ep.coverPath, d) && !d.empty()) {
             size_t dot = ep.coverPath.rfind('.');
             std::string ext = dot == std::string::npos ? ".jpg" : lc(ep.coverPath.substr(dot));
-            Image im = LoadImageFromMemory(ext.c_str(), (const unsigned char*)d.data(), (int)d.size());
+            std::string why;
+            Image im = loadPicture((const unsigned char*)d.data(), d.size(), &why);
             if (im.data) {
                 if (im.height > 420) ImageResize(&im, std::max(1, im.width * 420 / im.height), 420);
                 t = LoadTextureFromImage(im);
                 if (t.id) SetTextureFilter(t, TEXTURE_FILTER_BILINEAR);
                 else elog::warnOnce("covertex:" + pu::key(e.path), "Cover of \"" + e.title + "\" decoded but could not be uploaded to the graphics card: a generated cover is shown");
                 UnloadImage(im);
-            } else elog::warnOnce("coverdec:" + pu::key(e.path), "Cover \"" + ep.coverPath + "\" of \"" + e.title + "\" (" + std::to_string(d.size()) + " bytes) could not be decoded: a generated cover is shown");
+            } else elog::warnOnce("coverdec:" + pu::key(e.path), "Cover \"" + ep.coverPath + "\" of \"" + e.title + "\" (" + std::to_string(d.size()) + " bytes) could not be decoded: " + why + " [a generated cover is shown]");
         } else if (!ep.coverPath.empty()) elog::warnOnce("covermiss:" + pu::key(e.path), "Cover \"" + ep.coverPath + "\" named by \"" + e.title + "\" is missing or empty in the archive: a generated cover is shown");
     }
     CoverTex& c = A.covers[e.path];
@@ -4111,7 +4124,7 @@ int main(int argc0, char** argv0) {
     SetExitKey(KEY_NULL);
     SetWindowMinSize(640, 400);
     {
-        Image ic = LoadImageFromMemory(".png", ICON_PNG, (int)sizeof ICON_PNG);
+        Image ic = loadPicture(ICON_PNG, sizeof ICON_PNG, nullptr);
         if (ic.data) {
             SetWindowIcon(ic);
             A.logo = LoadTextureFromImage(ic);
@@ -4192,6 +4205,7 @@ int main(int argc0, char** argv0) {
             UnloadDroppedFiles(f);
         }
         if (GetScreenWidth() != A.W || GetScreenHeight() != A.H) relayout(-1);
+        else if ((A.frame & 15) == 0 && std::fabs(std::clamp(windowScale(), 1.0f, 4.0f) - A.dpi) > 0.01f) relayout(-1);   // dragged to a monitor with another scale
 
         int k;
         while ((k = GetKeyPressed()) != 0) onKey(k);
@@ -4290,7 +4304,18 @@ int main(int argc0, char** argv0) {
 
         if (A.dirty) {
             A.dirty = false;
+            double rt0 = GetTime();
             render();
+            double rms = (GetTime() - rt0) * 1000;
+            static double lastSlowLog = -10;
+            if (rms > 50 && elog::debugOn() && now - lastSlowLog > 1.0) {   // with Detailed logging on, a frame that stalls says what was on screen
+                lastSlowLog = now;
+                int covers = 0;
+                for (auto& kv : A.covers) if (kv.second.t.id) ++covers;
+                elog::debug("Slow frame: " + std::to_string((int)rms) + " ms to draw and present | " + (A.book ? "reading chapter " + std::to_string(A.chap + 1) : std::string("library home")) +
+                            " | panel=" + std::to_string((int)A.panel) + " window=" + std::to_string(A.W) + "x" + std::to_string(A.H) + " scale=" + std::to_string(A.dpi).substr(0, 4) +
+                            " covers loaded=" + std::to_string(covers) + (A.coverPending ? " (more loading)" : "") + " dual=" + (dualOn() ? "yes" : "no"));
+            }
             if (A.deferred) {
                 auto f = std::move(A.deferred);
                 A.deferred = nullptr;
@@ -4305,7 +4330,7 @@ int main(int argc0, char** argv0) {
                 (A.panel == P_TOC && A.book && tocRowAt(A.mouse) >= 0)) cur = MOUSE_CURSOR_POINTING_HAND;
             else if (A.overText) cur = MOUSE_CURSOR_IBEAM;
             if (A.midScroll) cur = MOUSE_CURSOR_RESIZE_NS;
-            SetMouseCursor(cur);
+            if (cur != A.cursor) { A.cursor = cur; SetMouseCursor(cur); }   // raylib allocates a new cursor object on every call
         } else { PollInputEvents(); WaitTime(0.008); }  // idle: ~0% CPU
     }
     saveState();
