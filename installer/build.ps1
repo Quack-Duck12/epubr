@@ -1,3 +1,5 @@
+# Build the Windows MSI and optional portable ZIP. Requires MinGW/GNU Make and WiX on PATH.
+# Usage: .\installer\build.ps1 [-Version 1.2.3] [-SkipCompile] [-NoPortableZip]
 [CmdletBinding()]
 param(
     [string]$Version = '14.3.1',

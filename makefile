@@ -151,9 +151,7 @@ endif
 
 .PHONY: all build debug release run clean clean-output help info debug-run purge lexbor sqlite
 
-# ========================
-# Targets
-# ========================
+# Build targets: build/release/debug compile; run variants also launch the executable.
 all: build
 
 build: build-info $(TARGET)
@@ -297,9 +295,7 @@ endif
 $(OBJ_DIR):
 	@$(MKDIR_CMD)
 
-# ========================
-# Cleanup
-# ========================
+# Cleanup: clean removes this platform's objects and executable; purge removes outputs for all platforms.
 clean:
 	@$(info Cleaning build artifacts for $(PLATFORM)...)
 ifeq ($(PLATFORM),Windows)
@@ -341,7 +337,7 @@ help:
 	@$(info   make debug           - Build in debug mode (-Og -g -D_DEBUG))
 	@$(info   make run             - Build and run (release mode))
 	@$(info   make debug-run       - Build and run (debug mode))
-	@$(info   make clean           - Remove current OS/mode objects + exe)
+	@$(info   make clean           - Remove current platform objects + exe)
 	@$(info   make clean-output    - Remove only OS executable)
 	@$(info   make purge           - Remove all objects and all executables)
 	@$(info   make info            - Show build configuration)

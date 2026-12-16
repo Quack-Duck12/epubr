@@ -6,6 +6,7 @@
 # Builds epubr in release mode and creates, next to the Windows files in dist/:
 #   dist/epubr-<version>-linux-x64.deb             Debian / Ubuntu / Mint package
 #   dist/epubr-<version>-portable-linux-x64.tar.gz portable build (run epubr/epubr, or epubr/install.sh)
+#   dist/epubr-<version>-portable-linux-x64.zip    portable archive for convenience
 #   dist/epubr-<version>-linux-x64.AppImage        single file that runs on most distros (chmod +x, run)
 #
 # Needs: g++ make libgl-dev libx11-dev (and dpkg-deb for the .deb, appimagetool for the AppImage).
@@ -144,7 +145,7 @@ echo "epubr installed to $PREFIX. Run: epubr   (make sure $BIN is on your PATH)"
 INST
 chmod 755 "$STAGE/install.sh"
 
-# Portable archives
+# Portable archives. The release workflow publishes the tarball, not the convenience ZIP.
 if [ "$NO_PORTABLE" -eq 0 ]; then
     rm -f "$TAR_PATH" "$ZIP_PATH"
 

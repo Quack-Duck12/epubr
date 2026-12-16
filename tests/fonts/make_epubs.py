@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Builds the test EPUBs for embedded-font support. Output: ./epubs/*.epub"""
+"""Build embedded-font EPUB fixtures. Output: ./epubs/*.epub.
+
+Requires fontTools and the FreeFont, ADF and GFS Baskerville fixture fonts at
+the paths below; fixtures cover resolution, formats, obfuscation and fallbacks.
+"""
 import zipfile, hashlib, os, io, base64, struct, random
 from fontTools.ttLib import TTFont
 
