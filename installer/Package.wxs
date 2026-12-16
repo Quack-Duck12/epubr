@@ -64,6 +64,9 @@
       <Component Id="MinizLicense" Guid="*">
         <File Source="dist\epubr\LICENSE-miniz" KeyPath="yes" />
       </Component>
+      <Component Id="TinyCThreadLicense" Guid="*">
+        <File Source="dist\epubr\LICENSE-tinycthread" KeyPath="yes" />
+      </Component>
       <Component Id="LexborLicense" Guid="*">
         <File Source="dist\epubr\LICENSE-lexbor" KeyPath="yes" />
       </Component>

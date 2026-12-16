@@ -50,6 +50,7 @@ New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 Copy-Item $ExePath (Join-Path $StageDir 'epubr.exe')
 Copy-Item (Join-Path $ProjectRoot 'LICENSE') $StageDir
 Copy-Item (Join-Path $ProjectRoot 'LICENSE-miniz') $StageDir
+Copy-Item (Join-Path $ProjectRoot 'LICENSE-tinycthread') $StageDir
 Copy-Item (Join-Path $ProjectRoot 'LICENSE-lexbor') $StageDir
 Copy-Item (Join-Path $ProjectRoot 'NOTICE-lexbor') $StageDir
 
