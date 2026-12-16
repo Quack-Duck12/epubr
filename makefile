@@ -295,7 +295,10 @@ endif
 $(OBJ_DIR):
 	@$(MKDIR_CMD)
 
-# Cleanup: clean removes this platform's objects and executable; purge removes outputs for all platforms.
+# ========================
+# Cleanup
+#	clean removes this platform's objects and executable; purge removes outputs for all platforms.
+# ========================
 clean:
 	@$(info Cleaning build artifacts for $(PLATFORM)...)
 ifeq ($(PLATFORM),Windows)
