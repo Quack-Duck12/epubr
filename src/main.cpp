@@ -26,6 +26,7 @@
 #include "layout.h"
 #include "library.h"
 #include "bookfonts.h"
+#include "covers.h"
 #include "fontlib.h"
 #include "hash.h"
 #include "imgdecode.h"
@@ -149,8 +150,8 @@ struct App {
     Vector2 menuPos{0, 0};
     std::unordered_map<std::string, CoverTex> covers;
     unsigned long long frame = 0;
-    double coverT0 = 0, coverBudget = 0.008;
-    bool coverPending = false;
+    bool coverPending = false;            // covers are still being prepared on the background threads (covers.h)
+    std::vector<std::pair<std::string, std::string>> coverWant, coverAhead;   // (path, title) this frame needs, and ones just off screen
     std::vector<std::string> importQ;
     int importAdded = 0, importMoved = 0, importDup = 0;   // this import: new books, books found again at a new place, copies not added
     pages::Model pageModel;               // the open book's layout-independent pages (pages.h)
@@ -2957,36 +2958,66 @@ std::string seriesText(const Recent& e) {  // "Sub > Sub-sub  #3", relative to t
     return b[0] ? t + "  " + b : t;
 }
 
+// A cover prepared by a background thread (covers.h) goes into the cache here: the pixels are uploaded to the graphics
+// card (this must happen on the main thread) and older library entries get the metadata the book was just read for.
+// A book that failed to give a picture is cached without a texture, so it is not tried again and shows a generated cover.
+void installCover(covers::Result& r) {
+    Recent* rec = findRec(r.path);
+    if (!rec || A.covers.count(r.path)) { std::free(r.pixels); r.pixels = nullptr; return; }   // removed from the library meanwhile, or already there
+    for (auto& w : r.warnings) elog::warnOnce(w.first, w.second);
+    if (r.opened) {
+        if (rec->authors.empty()) rec->authors = r.authors;    // fill in older library entries
+        if (rec->series.empty() && !r.series.empty() && rec->added == 0) { rec->series = r.series; rec->seriesNo = r.seriesNo; }
+    }
+    Texture2D t{};
+    if (r.pixels) {
+        Image im{};
+        im.data = r.pixels;
+        im.width = r.width;
+        im.height = r.height;
+        im.mipmaps = 1;
+        im.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+        t = LoadTextureFromImage(im);
+        if (t.id) SetTextureFilter(t, TEXTURE_FILTER_BILINEAR);
+        else elog::warnOnce("covertex:" + pu::key(r.path), "Cover of \"" + rec->title + "\" decoded but could not be uploaded to the graphics card: a generated cover is shown");
+        std::free(r.pixels);
+        r.pixels = nullptr;
+    }
+    CoverTex& c = A.covers[r.path];
+    c.t = t; c.used = A.frame;
+}
+
+// The texture of a book's cover, or null while there is none yet (the card then shows a generated cover). A missing cover
+// is not loaded here: the book is added to this frame's wish list, drawHome hands the list to the background threads, and
+// pumpCovers installs the result a little later.
 const Texture2D* coverTex(Recent& e) {
     auto it = A.covers.find(e.path);
     if (it != A.covers.end()) { it->second.used = A.frame; return it->second.t.id ? &it->second.t : nullptr; }
-    if (GetTime() - A.coverT0 > A.coverBudget) { A.coverPending = true; return nullptr; }  // spread loads over frames
-    Texture2D t{};
-    Epub ep;
-    std::string err;
-    bool coverLoaded = ep.load(e.path.c_str(), err, true);
-    if (!coverLoaded) elog::warnOnce("coverload:" + pu::key(e.path), "Cannot read \"" + e.title + "\" (" + e.path + ") for its cover: " + err + " [the card shows a generated cover]");
-    if (coverLoaded) {
-        if (e.authors.empty()) e.authors = ep.authors;    // fill in older library entries
-        if (e.series.empty() && !ep.series.empty() && e.added == 0) { e.series = ep.series; e.seriesNo = ep.seriesNo; }
-        std::string d;
-        if (!ep.coverPath.empty() && ep.read(ep.coverPath, d) && !d.empty()) {
-            size_t dot = ep.coverPath.rfind('.');
-            std::string ext = dot == std::string::npos ? ".jpg" : lc(ep.coverPath.substr(dot));
-            std::string why;
-            Image im = loadPicture((const unsigned char*)d.data(), d.size(), &why);
-            if (im.data) {
-                if (im.height > 420) ImageResize(&im, std::max(1, im.width * 420 / im.height), 420);
-                t = LoadTextureFromImage(im);
-                if (t.id) SetTextureFilter(t, TEXTURE_FILTER_BILINEAR);
-                else elog::warnOnce("covertex:" + pu::key(e.path), "Cover of \"" + e.title + "\" decoded but could not be uploaded to the graphics card: a generated cover is shown");
-                UnloadImage(im);
-            } else elog::warnOnce("coverdec:" + pu::key(e.path), "Cover \"" + ep.coverPath + "\" of \"" + e.title + "\" (" + std::to_string(d.size()) + " bytes) could not be decoded: " + why + " [a generated cover is shown]");
-        } else if (!ep.coverPath.empty()) elog::warnOnce("covermiss:" + pu::key(e.path), "Cover \"" + ep.coverPath + "\" named by \"" + e.title + "\" is missing or empty in the archive: a generated cover is shown");
+    if (!A.shotPath.empty()) {   // dev screenshot: the one frame must show every cover, so prepare it right here
+        covers::Result r;
+        covers::build(e.path, e.title, r);
+        installCover(r);
+        auto j = A.covers.find(e.path);
+        return j != A.covers.end() && j->second.t.id ? &j->second.t : nullptr;
     }
-    CoverTex& c = A.covers[e.path];
-    c.t = t; c.used = A.frame;
-    return t.id ? &c.t : nullptr;
+    A.coverWant.emplace_back(e.path, e.title);
+    return nullptr;
+}
+
+// Once per pass of the program loop: takes the covers the threads have finished and uploads them, a few milliseconds at most
+// per pass so a burst of arrivals cannot stall a frame.
+void pumpCovers() {
+    if (A.book) covers::want({});   // reading: the library needs nothing prepared
+    double t0 = GetTime();
+    covers::Result r;
+    bool any = false;
+    while (covers::poll(r)) {
+        installCover(r);
+        any = true;
+        if (GetTime() - t0 > 0.004) break;
+    }
+    if (any && !A.book) A.dirty = true;
+    A.coverPending = covers::busy() > 0;
 }
 
 // Keeps GPU memory bounded on huge libraries: when more than COVER_CACHE covers are loaded, the least recently drawn go
@@ -3134,7 +3165,15 @@ float drawGrid(const std::vector<int>& idx, float x0, float y, float cw, float c
     for (size_t k = 0; k < idx.size(); ++k) {
         int c = (int)(k % cols), rw = (int)(k / cols);
         Rectangle r{x0 + c * (cardW + gap), y + rw * (cardH + u * 0.6f), cardW, cardH};
-        if (r.y + r.height < 0 || r.y > A.H) continue;  // off screen: no cover loads either
+        if (r.y + r.height < 0 || r.y > A.H) {   // off screen: nothing is loaded for it now
+            // ... but a card within half a screen is queued behind the visible ones, so a gentle scroll finds its cover ready
+            float m = A.H * 0.5f;
+            if (r.y + r.height >= -m && r.y <= A.H + m) {
+                Recent& e = A.saved[idx[k]];
+                if (e.miss != 1 && !A.covers.count(e.path)) A.coverAhead.emplace_back(e.path, e.title);
+            }
+            continue;
+        }
         drawCard(A.saved[idx[k]], r, coverH);
     }
     (void)cw;
@@ -3146,8 +3185,8 @@ void drawHome() {
     float u = A.uiPx;
     float cw = std::min<float>(A.W - u * 4, u * 72), x0 = (A.W - cw) / 2, gap = u * 1.4f;
     float y = barH() + u * 1.4f - A.hScroll;
-    A.coverT0 = GetTime();
-    A.coverPending = false;
+    A.coverWant.clear();
+    A.coverAhead.clear();
     Rectangle savedClip = A.clipR;
     A.clipR = Rectangle{0, barH(), (float)A.W, (float)A.H - barH()};  // content scrolls under the bar: inert there
 
@@ -3366,7 +3405,8 @@ void drawHome() {
     float maxS = std::max(0.0f, A.hContentH - A.H);
     if (A.hScroll > maxS) { A.hScroll = maxS; A.dirty = true; }
     if (A.hTarget > maxS) A.hTarget = maxS;
-    if (A.coverPending) A.dirty = true;
+    A.coverWant.insert(A.coverWant.end(), A.coverAhead.begin(), A.coverAhead.end());   // visible first, then the ones just off screen
+    covers::want(A.coverWant);   // replaces the last list: covers scrolled past before they started are never prepared
     evictCovers();
 }
 
@@ -4160,7 +4200,7 @@ int main(int argc0, char** argv0) {
     if (shotFull) { A.full = true; A.dualMode = 2; }
     if (shotDim >= 0) A.hDim = shotDim;
     if (!shotVal.empty()) A.hVal = shotVal;
-    if (!A.shotPath.empty()) A.coverBudget = 1e9;
+    if (A.shotPath.empty()) covers::start(2);   // cover pictures are prepared on two background threads (the dev screenshot builds them inline)
     metrics();
     if (!file.empty()) openBook(file);
     if (!devBackup.empty()) exportBackupTo(devBackup);
@@ -4239,6 +4279,7 @@ int main(int argc0, char** argv0) {
         pumpMissScan();
         pumpHashScan();
         pumpPagesScan();
+        pumpCovers();
         {  // new files in the Books folder: look again when the window comes back into focus
             bool f = IsWindowFocused();
             if (f && !hadFocus) { loadThemes(); if (fontlib::refreshPackedIfChanged()) refontBook(); A.dirty = true; startMissScan(); if (!A.book) autoScan(); }  // pick up edited theme files and new books
@@ -4336,6 +4377,7 @@ int main(int argc0, char** argv0) {
     saveState();
     if (A.book) { bookfonts::summarize(A.fonts); elog::info("epubr closing with \"" + A.book->title + "\" open at chapter " + std::to_string(A.chap + 1)); }
     else elog::info("epubr closing");
+    covers::stop();
     clearImages();
     if (A.logo.id) UnloadTexture(A.logo);
     A.fonts.shutdown();

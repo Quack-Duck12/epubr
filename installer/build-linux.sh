@@ -81,7 +81,7 @@ mkdir -p "$STAGE"
 # Stage the files. The program reads themes/ and fonts/ from the folder next to the executable.
 install -m 755 "$EXE" "$STAGE/epubr"
 strip "$STAGE/epubr" 2>/dev/null || true
-for f in LICENSE LICENSE-miniz LICENSE-lexbor LICENSE-picosha2 NOTICE-lexbor; do
+for f in LICENSE LICENSE-miniz LICENSE-lexbor LICENSE-picosha2 LICENSE-tinycthread NOTICE-lexbor; do
     cp "$ROOT/$f" "$STAGE/"
 done
 [ -d "$ROOT/assets/themes" ] && cp -r "$ROOT/assets/themes" "$STAGE/themes"
@@ -133,7 +133,7 @@ chmod 755 "$SHARE/epubr"
 for d in themes fonts; do
     if [ -d "$HERE/$d" ]; then rm -rf "$SHARE/$d"; cp -r "$HERE/$d" "$SHARE/$d"; fi
 done
-for f in LICENSE LICENSE-miniz LICENSE-lexbor LICENSE-picosha2 NOTICE-lexbor; do
+for f in LICENSE LICENSE-miniz LICENSE-lexbor LICENSE-picosha2 LICENSE-tinycthread NOTICE-lexbor; do
     [ -f "$HERE/$f" ] && cp "$HERE/$f" "$SHARE/"
 done
 ln -sf "$SHARE/epubr" "$BIN/epubr"
@@ -168,7 +168,7 @@ if [ "$NO_DEB" -eq 0 ]; then
     for d in themes fonts; do
         [ -d "$STAGE/$d" ] && cp -r "$STAGE/$d" "$DEBROOT/usr/share/epubr/$d"
     done
-    for f in LICENSE LICENSE-miniz LICENSE-lexbor LICENSE-picosha2 NOTICE-lexbor; do
+    for f in LICENSE LICENSE-miniz LICENSE-lexbor LICENSE-picosha2 LICENSE-tinycthread NOTICE-lexbor; do
         cp "$STAGE/$f" "$DEBROOT/usr/share/doc/epubr/"
     done
     cp "$STAGE/epubr.png" "$DEBROOT/usr/share/icons/hicolor/256x256/apps/epubr.png"
@@ -205,7 +205,7 @@ if [ "$NO_APPIMAGE" -eq 0 ]; then
     for d in themes fonts; do
         [ -d "$STAGE/$d" ] && cp -r "$STAGE/$d" "$APPDIR/usr/bin/$d"
     done
-    for f in LICENSE LICENSE-miniz LICENSE-lexbor LICENSE-picosha2 NOTICE-lexbor; do
+    for f in LICENSE LICENSE-miniz LICENSE-lexbor LICENSE-picosha2 LICENSE-tinycthread NOTICE-lexbor; do
         cp "$STAGE/$f" "$APPDIR/usr/share/doc/epubr/"
     done
     cp "$STAGE/epubr.png" "$APPDIR/epubr.png"

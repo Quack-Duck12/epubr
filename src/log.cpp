@@ -1,4 +1,5 @@
 #include "log.h"
+#include <atomic>
 #include <csignal>
 #include <deque>
 #ifdef _WIN32
@@ -15,6 +16,7 @@
 #include <fstream>
 #include <unordered_set>
 #include "pathutil.h"
+#include "tinycthread.h"
 
 namespace fs = std::filesystem;
 
@@ -24,11 +26,27 @@ std::string g_path;
 std::unordered_set<std::string> g_once;
 const long long MAX_BYTES = 512 * 1024;
 std::string g_home, g_homeLower;
-bool g_debug = false;
-std::string g_ctx;
-int g_opSeq = 0;
-std::deque<std::string> g_crumbs;
+// The log is used from the main thread and from the cover loading threads (covers.h). What is shared (the file, the
+// once-only keys) is guarded by one mutex; the settings are atomic; the book context and the remembered steps belong to
+// the thread that wrote them, so a worker's lines carry no book tag of the page being read and a crash report lists the
+// steps of the thread that crashed.
+std::atomic<bool> g_debug{false};
+thread_local std::string g_ctx;
+std::atomic<int> g_opSeq{0};
+thread_local std::deque<std::string> g_crumbs;
 const size_t MAX_CRUMBS = 24;
+
+struct Mutex {
+    mtx_t m;
+    Mutex() { mtx_init(&m, mtx_plain | mtx_recursive); }   // recursive: a crash report may be written by a thread that holds it
+};
+Mutex& mutexOf() { static Mutex x; return x; }
+struct Guard {
+    Guard() { mtx_lock(&mutexOf().m); }
+    ~Guard() { mtx_unlock(&mutexOf().m); }
+    Guard(const Guard&) = delete;
+    Guard& operator=(const Guard&) = delete;
+};
 
 std::string lower(std::string s) { for (auto& c : s) c = (char)std::tolower((unsigned char)c); return s; }
 void findHome() {
@@ -105,6 +123,7 @@ void write(const char* level, const std::string& msg) {
     for (auto& c : line) if (c == '\n' || c == '\r') c = ' ';
     if (line.size() > 1500) line = line.substr(0, 1500) + "...";   // never let one message flood the file
     crumb(std::string(level) + " " + line);
+    Guard lock;
     std::ofstream out(pu::toPath(g_path), std::ios::app | std::ios::binary);
     if (out) out << ts << " [" << level << "] " << (g_ctx.empty() ? std::string() : "[" + scrub(g_ctx) + "] ") << line << "\n";
 }
@@ -124,26 +143,32 @@ void setDebug(bool on) { g_debug = on; }
 bool debugOn() { return g_debug; }
 void setContext(const std::string& tag) { g_ctx = tag; }
 
+static bool firstTime(const std::string& key) {
+    Guard lock;
+    return g_once.insert(key).second;
+}
+
 bool warnOnce(const std::string& key, const std::string& msg) {
-    if (!g_once.insert(key).second) return false;
+    if (!firstTime(key)) return false;
     warn(msg);
     return true;
 }
 
 bool errorOnce(const std::string& key, const std::string& msg) {
-    if (!g_once.insert(key).second) return false;
+    if (!firstTime(key)) return false;
     error(msg);
     return true;
 }
 
 bool debugOnce(const std::string& key, const std::string& msg) {
     if (!g_debug) return false;
-    if (!g_once.insert(key).second) return false;
+    if (!firstTime(key)) return false;
     debug(msg);
     return true;
 }
 
 void clearOnce(const std::string& prefix) {
+    Guard lock;
     for (auto it = g_once.begin(); it != g_once.end();) it = it->compare(0, prefix.size(), prefix) == 0 ? g_once.erase(it) : std::next(it);
 }
 
@@ -222,6 +247,7 @@ void installCrashReport() {
 
 void clear() {
     if (g_path.empty()) return;
+    Guard lock;
     std::ofstream out(pu::toPath(g_path), std::ios::trunc | std::ios::binary);
 }
 
