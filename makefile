@@ -121,6 +121,11 @@ C_OBJECTS   := $(patsubst $(SRC_DIR)/%.c,$(OBJ_DIR)/%.o,$(C_SOURCES))
 CPP_OBJECTS := $(patsubst $(SRC_DIR)/%.cpp,$(OBJ_DIR)/%.o,$(CPP_SOURCES))
 OBJECTS := $(C_OBJECTS) $(CPP_OBJECTS)
 
+# TinyCThread (zlib license): portable C11 threads (header in include/), compiled together with the program.
+TCT_SRC := third_party/tinycthread/tinycthread.c
+TCT_OBJ := $(OBJ_DIR)/tinycthread.o
+OBJECTS += $(TCT_OBJ)
+
 # Embed the Windows icon in the executable for Windows Explorer.
 ifeq ($(PLATFORM),Windows)
     RESOURCE_OBJECT := $(OBJ_DIR)/epubr_icon.o
@@ -272,6 +277,10 @@ $(TARGET): $(OBJECTS) $(LEX_LIB) $(SQL_LIB)
 # Compile rules
 # ========================
 $(OBJ_DIR)/%.o: $(SRC_DIR)/%.c | $(OBJ_DIR)
+	@$(info Compiling C $< ...)
+	$(CC) $(CFLAGS) $(INCLUDES) -c "$<" -o "$@"
+
+$(TCT_OBJ): $(TCT_SRC) include/tinycthread.h | $(OBJ_DIR)
 	@$(info Compiling C $< ...)
 	$(CC) $(CFLAGS) $(INCLUDES) -c "$<" -o "$@"
 

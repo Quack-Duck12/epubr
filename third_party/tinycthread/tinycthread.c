@@ -23,6 +23,10 @@ freely, subject to the following restrictions:
 */
 
 #include "tinycthread.h"
+/* ALTERED FOR EPUBR: with the system's C11 threads (see tinycthread.h) there is nothing to compile here. */
+#if defined(_TTHREAD_USE_SYSTEM_)
+typedef int tinycthread_uses_the_system_threads;
+#else
 #include <stdlib.h>
 
 /* Platform specific includes */
@@ -929,3 +933,4 @@ void call_once(once_flag *flag, void (*func)(void))
 #ifdef __cplusplus
 }
 #endif
+#endif /* _TTHREAD_USE_SYSTEM_ */

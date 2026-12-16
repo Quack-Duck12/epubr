@@ -368,5 +368,5 @@ parts that need no window.
 
 ## Third-party software
 
-raylib (zlib), stb_truetype and stb_image 2.30 (public domain / MIT, third_party/stb), miniz (MIT, LICENSE-miniz), SQLite 3.54 (public domain, third_party/sqlite), PicoSHA2 (MIT, LICENSE-picosha2, third_party/picosha2), TinyCThread (zlib license, LICENSE-tinycthread, src/tinycthread.c),  lexbor 3.1 (Apache-2.0, LICENSE-lexbor and
+raylib (zlib), stb_truetype and stb_image 2.30 (public domain / MIT, third_party/stb), miniz (MIT, LICENSE-miniz), SQLite 3.54 (public domain, third_party/sqlite), PicoSHA2 (MIT, LICENSE-picosha2, third_party/picosha2), TinyCThread (zlib license, LICENSE-tinycthread, third_party/tinycthread; altered to use the system's C11 threads where they exist),  lexbor 3.1 (Apache-2.0, LICENSE-lexbor and
 NOTICE-lexbor, source in third_party/lexbor, copyright Alexander Borisov).

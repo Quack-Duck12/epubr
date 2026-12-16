@@ -1,4 +1,7 @@
-TinyCThread (src/tinycthread.c and src/tinycthread.h)
+TinyCThread (third_party/tinycthread/tinycthread.c and include/tinycthread.h)
+
+Altered for epubr: where the system provides C11 <threads.h> the header uses it and the library is not compiled (see the
+marked comment at the top of include/tinycthread.h). Otherwise the code is unchanged.
 
 Copyright (c) 2012 Marcus Geelnard
 Copyright (c) 2013-2016 Evan Nemerson

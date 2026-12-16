@@ -25,6 +25,23 @@ freely, subject to the following restrictions:
 #ifndef _TINYCTHREAD_H_
 #define _TINYCTHREAD_H_
 
+/* ALTERED FOR EPUBR (marked as the licence requires; the rest of this file is the original TinyCThread):
+   Where the C library ships C11 <threads.h> (glibc 2.28+, musl) this header now includes it and the library below is
+   not compiled, so the program uses the system's own threads. TinyCThread's once_flag and call_once are macros that
+   clash with that system header as soon as anything includes both ("conflicting types for 'pthread_once_t'"), which
+   broke the Linux build. Without <threads.h> (Windows/MinGW) the emulation below is used exactly as before.
+   Define TTHREAD_NO_SYSTEM_THREADS to force the emulation. */
+#if !defined(TTHREAD_NO_SYSTEM_THREADS) && defined(__has_include)
+  #if __has_include(<threads.h>) && !defined(__STDC_NO_THREADS__)
+    #define _TTHREAD_USE_SYSTEM_
+  #endif
+#endif
+
+#if defined(_TTHREAD_USE_SYSTEM_)
+  #include <threads.h>
+#else  /* TinyCThread's own implementation, unchanged */
+
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -475,5 +492,7 @@ int tss_set(tss_t key, void *val);
 #ifdef __cplusplus
 }
 #endif
+
+#endif /* _TTHREAD_USE_SYSTEM_ */
 
 #endif /* _TINYTHREAD_H_ */
