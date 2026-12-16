@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Fixtures for the V14 tests. Output: ./epubs/*.epub  (fonts are taken from ../../assets/fonts)."""
+"""Build EPUB and image fixtures for the V14 regression tests.
+
+EPUBs cover font restoration and identity edge cases; pics/ contains valid,
+truncated, and malformed images with reference RGBA output for decoder tests.
+The bundled Comic Relief fonts stand in for otherwise unrelated test faces.
+"""
 import zipfile, hashlib, os, binascii, re
 
 HERE = os.path.dirname(os.path.abspath(__file__))

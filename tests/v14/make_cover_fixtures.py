@@ -1,5 +1,8 @@
-# Fixtures for test_covers.cpp: small EPUBs whose covers are big pictures (left half red, right half blue so that a
-# wrong shrink shows), and the broken kinds the cover loader must survive. Usage: make_cover_fixtures.py <outdir>
+"""Create cover-loading EPUB fixtures for test_covers.cpp.
+
+The large red/blue covers make incorrect resizing visible; other files exercise
+missing, corrupt, and invalid EPUB/cover handling. Usage: make_cover_fixtures.py <outdir>
+"""
 import io, os, sys, zipfile
 from PIL import Image
 

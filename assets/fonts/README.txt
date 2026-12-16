@@ -1,29 +1,21 @@
-epubr font folder
-=================
+Fonts for epubr
+===============
 
-Put font files (.ttf, .otf, .ttc, .otc) here for books that ask for a font they do not contain
-(for example "Comic Sans MS" or "Calibri"). Subfolders are searched too.
+Put `.ttf`, `.otf`, `.ttc` or `.otc` files here when books request fonts they do not contain (for example, Comic Sans MS or Calibri). Subfolders are searched. epubr matches the font's internal family name, not its filename.
 
-Lookup order for each font a book asks for:
-  1. the font the book embeds itself (@font-face)
-  2. fonts installed on the computer         (View > "Installed fonts if missing")
-  3. the font folders, most personal first    (View > "epubr fonts if missing")
-       %APPDATA%\epubr\fonts   (Linux/macOS: ~/.config/epubr/fonts)
-       fonts\ or assets\fonts\ next to the program   <- this folder
-  4. the reader's own serif/sans
+For each font named by a book, epubr tries:
 
-Fonts are found by the family name inside the file, not by file name. If the exact family is missing, a
-substitute is tried: Comic Sans MS -> Comic Relief, Arial -> Liberation Sans / Arimo, Times New Roman ->
-Liberation Serif / Tinos, Calibri -> Carlito, Cambria -> Caladea, Georgia -> Gelasio, Courier New ->
-Liberation Mono / Cousine, and a few more.
+1. A face embedded in the book (`@font-face`).
+2. Installed fonts, if **Installed fonts if missing** is enabled.
+3. epubr font folders, if **epubr fonts if missing** is enabled: `%APPDATA%\epubr\fonts` on Windows, `~/.config/epubr/fonts` (or `$XDG_CONFIG_HOME/epubr/fonts`) on Linux, then `fonts/` or `assets/fonts/` next to the executable. When running from the source tree, `assets/fonts/` in the working directory is also searched.
+4. The reader's own serif or sans face.
 
-To choose your own substitutes, add a plain text file named aliases.txt to any font folder:
+If an exact family is unavailable, epubr can use substitutes (for example, Comic Sans MS → Comic Relief, Arial → Liberation Sans or Arimo, and Times New Roman → Liberation Serif or Tinos). To specify your own substitutes, create an `aliases.txt` file in a font folder:
 
     # requested name = fonts to try, in order
     comic sans ms = Comic Relief, Comic Neue
     calibri = Carlito
 
-Changes are picked up when the window regains focus, or press Reload fonts in Settings.
+Font folders are reloaded when the window regains focus; you can also use **Reload fonts** in Settings.
 
-Comic Relief (included) is (c) 2013 The Comic Relief Project Authors, SIL Open Font License 1.1 (see OFL.txt).
-Only fonts whose license allows redistribution should be placed in the copy that ships with the program.
+Comic Relief is included under the SIL Open Font License 1.1; see `OFL.txt`. Only redistribute other fonts when their licenses allow it.
