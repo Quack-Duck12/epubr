@@ -151,7 +151,10 @@ endif
 
 .PHONY: all build debug release run clean clean-output help info debug-run purge lexbor sqlite
 
-# Build targets: build/release/debug compile; run variants also launch the executable.
+# ========================
+# Targets
+#	build/release/debug compile; run variants also launch the executable.
+# ========================
 all: build
 
 build: build-info $(TARGET)
