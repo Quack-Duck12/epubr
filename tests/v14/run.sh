@@ -14,6 +14,9 @@ python3 make_cover_fixtures.py /tmp/epubr-cover-fixtures >/dev/null
 TSAN_DEF=""; [ "$SAN" = thread ] && TSAN_DEF="-DTTHREAD_NO_SYSTEM_THREADS"
 g++ $FLAGS $TSAN_DEF ${SAN:+-fsanitize=$SAN} test_covers.cpp $S/covers.cpp $S/epub.cpp $S/imgdecode.cpp $S/log.cpp $S/pathutil.cpp -x c $S/miniz.c $P/third_party/tinycthread/tinycthread.c -x none -lpthread -o /tmp/epubr-v14-covers
 /tmp/epubr-v14-covers /tmp/epubr-cover-fixtures
+echo "== textedit (caret, selection, word moves, undo)"
+g++ $FLAGS test_textedit.cpp $S/textedit.cpp -o /tmp/epubr-v14-textedit
+/tmp/epubr-v14-textedit
 echo "== core"
 # Core tests do not create a window and can run when SKIP_RENDER is set.
 g++ $FLAGS test_core.cpp $S/db.cpp $S/epub.cpp $S/fontlib.cpp $S/hash.cpp $S/imgdecode.cpp $S/libhash.cpp $S/pages.cpp $S/log.cpp $S/pathutil.cpp -x c $S/miniz.c $P/third_party/tinycthread/tinycthread.c -x none \

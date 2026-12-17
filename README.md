@@ -108,6 +108,10 @@ Get back to it any time from Library > Home, or press Esc while reading. Esc on 
 - Browse by: Status (Reading, Unread, Finished), Category, Tags, or Series. Pick a chip to filter. With Category or Series and
   All selected, books are grouped under headings. Series are shown in reading order.
 - Search: click the box, or press / or Ctrl+F. Matches title, author, category, tag and series.
+- Text boxes (Home search, Organize, Settings folder, Find) edit like any other program: click to place the caret, drag or
+  Shift+arrows to select, double-click a word, triple-click everything, Ctrl+arrows to jump by word, Home / End,
+  Ctrl+A / C / X / V, Ctrl+Z / Ctrl+Y (undo / redo), Delete and Ctrl+Backspace / Ctrl+Delete. Right-click a box for
+  Undo, Cut, Copy, Paste and Select all.
 - Sort: Recent, Added, Title, Author, Progress (button, remembered).
 - Organize a book: right-click it, or click its ... button, then Organize. Set one Category, any number of Tags (comma
   separated) and a Series with its number. Existing values show as chips you can click. Tab moves between fields, Enter saves.
@@ -170,6 +174,8 @@ Held keys stop at the chapter edge. Press once more to cross into the next chapt
 | T or Tab | contents |
 | G | go to chapter / page |
 | Ctrl+F or / | find |
+| Right-click text | select the word and show Copy / Search online / Select all |
+| Ctrl+D | search the selected text online ("define ...") |
 | B | bookmark this spot |
 | L / V / S / I | library / view / text settings / info |
 | Ctrl+O | open file |

@@ -36,6 +36,7 @@
 #include "pages.h"
 #include "db.h"
 #include "log.h"
+#include "textedit.h"
 #include "pathutil.h"
 #include "xml.h"
 
@@ -140,6 +141,18 @@ struct App {
     int sortMode = 0;               // 0 recent, 1 added, 2 title, 3 author, 4 progress
     int focus = 0;                  // text field with keyboard focus: 1 search, 2..5 organize fields
     bool swallowSlash = false, focusSet = false, pressed = false, rclick = false, block = false;
+    // text editing (textedit.h): one editor for whichever Home / Organize / Settings field has the focus, one for the Find box
+    struct Editor { textedit::State st; std::string snap; int id = -1; double act = 0; };
+    Editor fieldEd, findEd;
+    int fDrag = 0;                              // the field the mouse is dragging a selection in (7 = Find)
+    int fClickN = 0, fClickId = 0;              // clicks in a row on one field: double-click selects a word, triple-click everything
+    double fClickT = -10;
+    float fClickX = 0;
+    // right-click menu: over a text field (kind 1) or over text in the book (kind 2)
+    bool ctxOn = false, ctxPaste = false;
+    int ctxKind = 0, ctxField = 0;
+    Vector2 ctxPos{0, 0};
+    std::string ctxTerm;                        // the selected word or text, for "Search online"
     float hScroll = 0, hContentH = 0;
     float hTarget = 0;          // where the home screen is scrolling to (hScroll eases towards it when smooth scrolling is on)
     bool midScroll = false;     // middle button held on the home screen: scroll speed follows the distance from midOrigin
@@ -163,7 +176,7 @@ struct App {
     std::string hasherPath;
     long long hasherSize = 0, hasherMtime = 0;
     int hashedFirst = 0, hashedChanged = 0, hashFailed = 0;
-    bool modalOn() const { return menuOn || editOn || linkOn || resetOn; }
+    bool modalOn() const { return menuOn || editOn || linkOn || resetOn || ctxOn; }
 
     // settings
     std::string booksDirSetting, setPath;  // "" = default ~/Books
@@ -1972,17 +1985,22 @@ void selectAll() {
     A.dirty = true;
 }
 
-void copySel() {
-    if (!A.selActive) return;
+std::string selectedText() {
+    if (!A.selActive) return "";
     ensureMap();
     Pos a = A.selA, b = A.selB;
     if (b < a) std::swap(a, b);
+    if (a.w < 0 || b.w < 0 || a.w >= (int)A.tmap.woff.size() || b.w >= (int)A.tmap.woff.size()) return "";
     size_t s = A.tmap.woff[a.w] + a.c, e = A.tmap.woff[b.w] + b.c;
-    if (e > s && e <= A.tmap.txt.size()) {
-        std::string t = A.tmap.txt.substr(s, e - s);
-        SetClipboardText(t.c_str());
-        toast("Copied " + std::to_string(t.size() > 999 ? (t.size() / 1000) : t.size()) + (t.size() > 999 ? "k characters" : " characters"));
-    }
+    if (e > s && e <= A.tmap.txt.size()) return A.tmap.txt.substr(s, e - s);
+    return "";
+}
+
+void copySel() {
+    std::string t = selectedText();
+    if (t.empty()) return;
+    SetClipboardText(t.c_str());
+    toast("Copied " + std::to_string(t.size() > 999 ? (t.size() / 1000) : t.size()) + (t.size() > 999 ? "k characters" : " characters"));
 }
 
 // ---------------------------------------------------------------- find
@@ -2041,19 +2059,6 @@ void stepMatch(int dir) {
     A.dirty = true;
 }
 
-void findAppend(const std::string& s) {
-    if (A.findQ.size() + s.size() > 200) return;
-    A.findQ += s;
-    runFind(true);
-}
-void findBackspace() {
-    if (A.findQ.empty()) return;
-    size_t n = A.findQ.size() - 1;
-    while (n > 0 && ((unsigned char)A.findQ[n] & 0xC0) == 0x80) --n;
-    A.findQ.erase(n);
-    runFind(true);
-}
-
 // ---------------------------------------------------------------- bookmarks
 void addMark() {
     if (!A.book) return;
@@ -2088,7 +2093,7 @@ void openPanel(Panel p) {
     A.panel = p;
     A.pScroll = 0;
     if (p == P_TOC) { A.tocSel = currentTocIndex(); A.tocScroll = 0; tocEnsureVisible(); tocClamp(); }
-    if (p == P_FIND && !A.findQ.empty()) runFind(true);
+    if (p == P_FIND && !A.findQ.empty()) { textedit::selectAll(A.findEd.st, A.findQ); A.findEd.id = 7; A.findEd.snap = A.findQ; runFind(true); }   // the old search is selected: typing replaces it
     if (p == P_SET) { A.setPath = booksDirectory(); loadThemes(); }
     A.dirty = true;
 }
@@ -2717,6 +2722,330 @@ void panelGoto() {
     endPanel(r, y + slH / 2);
 }
 
+// ---------------------------------------------------------------- text editing
+// Every text box (Home search, the Organize fields, the Settings folder and the Find box) edits through textedit.h:
+// caret and selection with keys and mouse, word moves, copy / cut / paste, undo, double and triple click, and a
+// right-click menu. id 1..6 are the fields focusFields() knows, 7 is the Find box.
+std::string* fieldStr(int id) {
+    switch (id) { case 1: return &A.hsQuery; case 2: return &A.edCat; case 3: return &A.edTags; case 4: return &A.edSeries; case 5: return &A.edNo; case 6: return &A.setPath; case 7: return &A.findQ; }
+    return nullptr;
+}
+App::Editor& edOf(int id) { return id == 7 ? A.findEd : A.fieldEd; }
+size_t fieldMax(int id) { return id == 7 ? 200 : 160; }
+bool shiftDown() { return IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT); }
+
+// Brings an editor in line with its text: another field, or text changed by something else (a chip, Esc, a reset),
+// puts the caret at the end.
+void edSync(int id, const std::string& s) {
+    App::Editor& e = edOf(id);
+    if (e.id != id) { e = App::Editor(); e.id = id; e.st.caret = e.st.anchor = (int)s.size(); e.snap = s; return; }
+    if (s != e.snap) { e.st.caret = e.st.anchor = (int)s.size(); e.snap = s; }
+    textedit::clamp(e.st, s);
+}
+
+enum EdAct { ED_UNDO = 1, ED_REDO, ED_CUT, ED_COPY, ED_PASTE, ED_ALL };
+
+void edDone(int id, std::string& s, bool changed) {
+    App::Editor& e = edOf(id);
+    e.snap = s;
+    e.act = GetTime();
+    A.dirty = true;
+    if (changed && id == 7) runFind(true);
+}
+
+void editAction(int id, int act) {
+    std::string* s = fieldStr(id);
+    if (!s) return;
+    edSync(id, *s);
+    textedit::State& st = edOf(id).st;
+    bool changed = false;
+    switch (act) {
+        case ED_UNDO: changed = textedit::undo(st, *s); break;
+        case ED_REDO: changed = textedit::redo(st, *s); break;
+        case ED_COPY: if (st.hasSel()) SetClipboardText(textedit::selected(st, *s).c_str()); break;
+        case ED_CUT: { std::string out; if (textedit::cut(st, *s, out)) { SetClipboardText(out.c_str()); changed = true; } break; }
+        case ED_PASTE: {
+            const char* cb = GetClipboardText();
+            if (cb && *cb) changed = textedit::insert(st, *s, textedit::sanitize(cb, id == 5), fieldMax(id));
+            break;
+        }
+        case ED_ALL: textedit::selectAll(st, *s); break;
+    }
+    edDone(id, *s, changed);
+}
+
+// One key press while a text box has the focus. True if it was an editing key.
+bool editorKey(int id, int c, bool ctrl, bool shift) {
+    std::string* s = fieldStr(id);
+    if (!s) return false;
+    edSync(id, *s);
+    textedit::State& st = edOf(id).st;
+    using textedit::Move;
+    bool changed = false, handled = true;
+    switch (c) {
+        case KEY_LEFT: textedit::move(st, *s, ctrl ? Move::WordLeft : Move::Left, shift); break;
+        case KEY_RIGHT: textedit::move(st, *s, ctrl ? Move::WordRight : Move::Right, shift); break;
+        case KEY_HOME: textedit::move(st, *s, Move::Home, shift); break;
+        case KEY_END: textedit::move(st, *s, Move::End, shift); break;
+        case KEY_BACKSPACE: changed = textedit::backspace(st, *s, ctrl); break;
+        case KEY_DELETE:
+            if (shift && !ctrl) { editAction(id, ED_CUT); return true; }   // Shift+Delete cuts, as in other programs
+            changed = textedit::del(st, *s, ctrl);
+            break;
+        case KEY_INSERT:
+            if (ctrl) { editAction(id, ED_COPY); return true; }
+            if (shift) { editAction(id, ED_PASTE); return true; }
+            handled = false;
+            break;
+        case KEY_A: if (ctrl) textedit::selectAll(st, *s); else handled = false; break;
+        case KEY_C: if (ctrl) { editAction(id, ED_COPY); return true; } handled = false; break;
+        case KEY_X: if (ctrl) { editAction(id, ED_CUT); return true; } handled = false; break;
+        case KEY_V: if (ctrl) { editAction(id, ED_PASTE); return true; } handled = false; break;
+        case KEY_Z: if (ctrl) { editAction(id, shift ? ED_REDO : ED_UNDO); return true; } handled = false; break;
+        case KEY_Y: if (ctrl) { editAction(id, ED_REDO); return true; } handled = false; break;
+        default: handled = false; break;
+    }
+    if (handled) edDone(id, *s, changed);
+    return handled;
+}
+
+// A typed character. True if the text changed.
+bool edInsertChar(int id, int ch) {
+    std::string* s = fieldStr(id);
+    if (!s || ch < 32 || ch == 127 || (ch >= 0x80 && ch < 0xA0)) return false;
+    if (id == 5 && !((ch >= '0' && ch <= '9') || ch == '.')) return false;
+    edSync(id, *s);
+    std::string add;
+    putUtf8(add, (uint32_t)ch);
+    bool changed = textedit::insert(edOf(id).st, *s, add, fieldMax(id));
+    edDone(id, *s, false);   // the Find box is searched once per frame, after all typed characters
+    return changed;
+}
+
+void openFieldMenu(int id) {
+    const char* cb = GetClipboardText();   // asked once, when the menu opens
+    A.ctxPaste = cb && *cb;
+    A.ctxOn = true; A.ctxKind = 1; A.ctxField = id; A.ctxPos = A.mouse; A.dirty = true;
+}
+
+// A mouse press (kind 1), or right-press (kind 2), on a text box. tx is where its text starts. mapClick: the box shows its whole
+// text, so the click position means something (a long text of a box that is not focused shows only its end).
+void edPointer(int id, std::string& s, const std::vector<int>& b, const std::vector<float>& xs, float tx, int kind, bool mapClick) {
+    App::Editor& e = edOf(id);
+    textedit::State& st = e.st;
+    float rel = A.mouse.x - tx + st.scrollX;
+    double now = GetTime();
+    A.focusSet = true;
+    A.dirty = true;
+    e.act = now;
+    if (kind == 2) {   // right-click: keep a selection that was clicked on, otherwise put the caret there
+        int idx = mapClick ? textedit::nearest(b, xs, rel) : (int)s.size();
+        if (!(st.hasSel() && idx >= st.lo() && idx <= st.hi())) textedit::setCaret(st, s, idx, false);
+        if (id <= 6) A.focus = id;
+        openFieldMenu(id);
+        return;
+    }
+    bool again = A.fClickId == id && now - A.fClickT < 0.45 && std::fabs(A.mouse.x - A.fClickX) < 5;
+    A.fClickN = again ? A.fClickN % 3 + 1 : 1;
+    A.fClickId = id; A.fClickT = now; A.fClickX = A.mouse.x;
+    if (A.fClickN == 1) textedit::setCaret(st, s, mapClick ? textedit::nearest(b, xs, rel) : (int)s.size(), shiftDown());
+    else if (A.fClickN == 2) {
+        int a, c;
+        textedit::wordBounds(s, textedit::charAt(b, xs, rel), a, c);
+        st.anchor = a; st.caret = c;
+    } else textedit::selectAll(st, s);
+    A.fDrag = id;
+}
+
+// Draws the selection, text and caret of the box with the focus and handles the mouse in it. hit is the whole box,
+// the text lives in [tx, tx + tw]; cpad is how much of the box height stays free above and below the caret.
+void editField(int id, std::string& s, Rectangle hit, float tx, float tw, float cpad = 0.25f) {
+    const Theme& t = TH();
+    edSync(id, s);
+    App::Editor& e = edOf(id);
+    textedit::State& st = e.st;
+    std::vector<int> b;
+    std::vector<float> xs;
+    textedit::layout(s, [](uint32_t cp) { return A.fonts.adv(0, A.uiPx, cp); }, b, xs);
+    bool hv = inR(hit);
+    if (hv) A.hand = true;
+    if (hv && A.rclick) { A.rclick = false; edPointer(id, s, b, xs, tx, 2, true); }
+    else if (hv && A.click) { A.click = false; edPointer(id, s, b, xs, tx, 1, true); }
+    else if (A.fDrag == id) {
+        if (!A.mouseDown) A.fDrag = 0;
+        else {   // dragging: the caret follows the mouse; past an end of the box the text scrolls along
+            float mx = std::clamp(A.mouse.x, tx - 4, tx + tw + 4);
+            int idx = textedit::nearest(b, xs, mx - tx + st.scrollX);
+            if (idx != st.caret) { st.caret = idx; e.act = GetTime(); }
+            A.dirty = true;
+        }
+    }
+    textedit::clamp(st, s);
+    float total = xs.back(), cx = textedit::xOf(b, xs, st.caret);   // keep the caret in view
+    if (cx - st.scrollX > tw - 1) st.scrollX = cx - (tw - 1);
+    if (cx < st.scrollX) st.scrollX = cx;
+    st.scrollX = std::clamp(st.scrollX, 0.0f, std::max(0.0f, total - tw + 2));
+    float h = hit.height;
+    if (st.hasSel()) {
+        float a = std::max(0.0f, textedit::xOf(b, xs, st.lo()) - st.scrollX), c = std::min(tw, textedit::xOf(b, xs, st.hi()) - st.scrollX);
+        if (c > a) fill(tx + a, hit.y + h * 0.2f, c - a, h * 0.6f, al(t.accent, 90));
+    }
+    size_t k0 = std::lower_bound(xs.begin(), xs.end(), st.scrollX - 0.01f) - xs.begin();
+    size_t k1 = std::upper_bound(xs.begin(), xs.end(), st.scrollX + tw + 0.01f) - xs.begin();
+    if (k1 > 0) --k1;
+    if (k1 > k0) label(s.substr(b[k0], b[k1] - b[k0]), tx + xs[k0] - st.scrollX, hit.y, h, 0, A.uiPx, t.fg);
+    double now = GetTime();
+    if (!st.hasSel() && (now - e.act < 0.5 || ((int)(now * 2)) % 2 == 0))
+        fill(tx + cx - st.scrollX, hit.y + h * cpad, std::max(1.0f, A.dpi), h * (1 - 2 * cpad), t.fg);
+}
+
+// ---------------------------------------------------------------- right-click menu and online search
+void ctxClose() { A.ctxOn = false; A.dirty = true; }
+
+// The selected text made fit for a web search: one line, no punctuation around it, not absurdly long.
+std::string searchTerm(const std::string& in) {
+    std::string t, w = textedit::sanitize(in, false);
+    bool sp = true;
+    for (char c : w) {
+        if (c == ' ') { if (!sp) t += ' '; sp = true; }
+        else { t += c; sp = false; }
+    }
+    auto edge = [&](bool front) -> bool {   // drop one punctuation mark, quote or dash from an end
+        if (t.empty()) return false;
+        if (front) {
+            unsigned char c = (unsigned char)t[0];
+            if (c < 0x80 && (std::ispunct(c) || c == ' ')) { t.erase(0, 1); return true; }
+            if (t.size() >= 3 && c == 0xE2 && (unsigned char)t[1] == 0x80) { t.erase(0, 3); return true; }
+            if (t.size() >= 2 && c == 0xC2 && ((unsigned char)t[1] == 0xAB || (unsigned char)t[1] == 0xBB)) { t.erase(0, 2); return true; }
+        } else {
+            unsigned char c = (unsigned char)t.back();
+            if (c < 0x80 && (std::ispunct(c) || c == ' ')) { t.pop_back(); return true; }
+            size_t n = t.size();
+            if (n >= 3 && (unsigned char)t[n - 3] == 0xE2 && (unsigned char)t[n - 2] == 0x80) { t.erase(n - 3); return true; }
+            if (n >= 2 && (unsigned char)t[n - 2] == 0xC2 && ((unsigned char)t[n - 1] == 0xAB || (unsigned char)t[n - 1] == 0xBB)) { t.erase(n - 2); return true; }
+        }
+        return false;
+    };
+    while (edge(true)) {}
+    while (edge(false)) {}
+    if (t.size() > 120) {
+        size_t n = 120;
+        while (n > 0 && ((unsigned char)t[n] & 0xC0) == 0x80) --n;
+        t.resize(n);
+    }
+    return t;
+}
+
+bool hasLetters(const std::string& t) {
+    for (unsigned char c : t) if (c >= 0x80 || std::isalnum(c)) return true;
+    return false;
+}
+
+std::string urlEncode(const std::string& q) {
+    static const char* HEX = "0123456789ABCDEF";
+    std::string o;
+    for (unsigned char c : q) {
+        if (std::isalnum(c) || c == '-' || c == '.' || c == '_' || c == '~') o += (char)c;
+        else if (c == ' ') o += '+';
+        else { o += '%'; o += HEX[c >> 4]; o += HEX[c & 15]; }
+    }
+    return o;
+}
+
+// A word or a short phrase is looked up as a definition ("define serendipity"); a longer selection is searched as it is.
+std::string searchQuery(const std::string& term) {
+    int words = 1;
+    for (char c : term) if (c == ' ') ++words;
+    return words <= 4 ? "define " + term : term;
+}
+
+void searchOnline(const std::string& selection) {
+    std::string term = searchTerm(selection);
+    if (!hasLetters(term)) { toast("Select a word to search for"); return; }
+    std::string url = "https://www.ecosia.org/search?q=" + urlEncode(searchQuery(term)), err;
+    if (!openUrl(url, err)) toast(err.empty() ? "Could not open the browser" : err);
+}
+
+void searchSelection() {
+    if (!A.selActive) { toast("Select a word first (double-click), then press Ctrl+D"); return; }
+    searchOnline(selectedText());
+}
+
+// Right-click on the book's text: a click on the selection keeps it, a click on a word selects that word.
+void openReaderMenu(Vector2 m) {
+    if (!A.book || A.lay.words.empty()) return;
+    Pos p = hitPos(m, 0);
+    bool inside = false;
+    if (A.selActive && valid(p)) {
+        Pos a = A.selA, b = A.selB;
+        if (b < a) std::swap(a, b);
+        inside = !(p < a) && !(b < p);
+    }
+    if (!inside) {
+        if (!valid(p) || p.w >= (int)A.lay.words.size()) return;   // empty space: no menu
+        Pos a, b;
+        wordAt(p, a, b);
+        A.selA = a; A.selB = b; A.selActive = true; A.selecting = false;
+    }
+    A.chipScroll = -1;   // no floating Copy button next to the menu
+    A.ctxTerm = selectedText();
+    A.ctxOn = true; A.ctxKind = 2; A.ctxPos = m; A.dirty = true;
+}
+
+void drawCtxMenu() {
+    if (!A.ctxOn) return;
+    const Theme& t = TH();
+    float u = A.uiPx;
+    struct Item { std::string s, hint; int id; bool on; };
+    std::vector<Item> items;
+    if (A.ctxKind == 1) {
+        std::string* s = fieldStr(A.ctxField);
+        if (!s) { ctxClose(); return; }
+        textedit::State& st = edOf(A.ctxField).st;
+        bool sel = st.hasSel();
+        items = {{"Undo", "Ctrl+Z", ED_UNDO, !st.undo.empty()}, {"Cut", "Ctrl+X", ED_CUT, sel}, {"Copy", "Ctrl+C", ED_COPY, sel},
+                 {"Paste", "Ctrl+V", ED_PASTE, A.ctxPaste}, {"Select all", "Ctrl+A", ED_ALL, !s->empty()}};
+    } else {
+        std::string term = searchTerm(A.ctxTerm);
+        items = {{"Copy", "Ctrl+C", 20, true}, {"Search online", hasLetters(term) ? "define \xE2\x80\x9C" + term + "\xE2\x80\x9D" : "", 21, hasLetters(term)}, {"Select all", "Ctrl+A", 22, true}};
+        if (term.empty() || !hasLetters(term)) items[1].hint = "";
+    }
+    float w = u * (A.ctxKind == 2 ? 23 : 16), rowH = u * 2.4f, pad = u * 0.5f, h = items.size() * rowH + pad * 2;
+    float x = std::clamp(A.ctxPos.x, u, std::max(u, A.W - w - u)), y = std::clamp(A.ctxPos.y, u, std::max(u, A.H - h - u));
+    Rectangle r{x, y, w, h};
+    for (int i = 4; i >= 1; --i)
+        rr(Rectangle{r.x - i * u * 0.2f, r.y - i * u * 0.1f + u * 0.2f, r.width + i * u * 0.4f, r.height + i * u * 0.4f}, u * 0.8f + i * u * 0.2f, Color{0, 0, 0, 12});
+    rr(r, u * 0.8f, t.panel);
+    rrl(r, u * 0.8f, std::max(1.0f, A.dpi), al(t.dim, 90));
+    int pick = 0;
+    for (size_t i = 0; i < items.size(); ++i) {
+        Rectangle ir{r.x + pad, r.y + pad + i * rowH, r.width - pad * 2, rowH};
+        bool hv = items[i].on && inR(ir);
+        if (hv) { A.hand = true; rr(ir, u * 0.5f, al(t.fg, 20)); }
+        label(items[i].s, ir.x + u * 0.8f, ir.y, ir.height, 0, A.uiPx, items[i].on ? t.fg : al(t.fg, 90));
+        if (!items[i].hint.empty()) {
+            float room = ir.width - u * 1.6f - textW(items[i].s, 0, A.uiPx) - u * 1.0f;
+            int px = (int)(u * 0.82f);
+            labelR(fit(items[i].hint, std::max(u, room), 0, px), ir.x + ir.width - u * 0.8f, ir.y, ir.height, 0, px, items[i].on ? t.dim : al(t.dim, 90));
+        }
+        if (hv && A.click) { A.click = false; pick = items[i].id; }
+    }
+    if (pick == 0 && A.click) {
+        A.click = false;
+        if (CheckCollisionPointRec(A.mouse, r)) A.focusSet = true;   // a click on a disabled row changes nothing
+        else ctxClose();
+    }
+    if (!pick) return;
+    A.focusSet = true;   // the text box keeps its focus while its menu is used
+    int kind = A.ctxKind, field = A.ctxField;
+    std::string term = A.ctxTerm;
+    ctxClose();
+    if (kind == 1) { if (field <= 6) A.focus = field; editAction(field, pick); }
+    else if (pick == 20) { copySel(); clearSel(); }
+    else if (pick == 21) searchOnline(term);
+    else if (pick == 22) selectAll();
+}
+
 void panelFind() {
     const Theme& t = TH();
     float u = A.uiPx, pad = u * 1.0f, fh = u * 2.3f;
@@ -2726,12 +3055,9 @@ void panelFind() {
     Rectangle fr{x, y, r.width - pad * 2 - (ab * 2 + u * 0.3f) - counterW - u * 0.5f, fh};
     rr(fr, u * 0.5f, al(t.fg, 10));
     rrl(fr, u * 0.5f, std::max(1.5f, A.dpi * 1.5f), t.accent);
-    std::string show = A.findQ.empty() ? "Find in chapter" : fitTail(A.findQ, fr.width - u * 1.6f, 0, A.uiPx);
-    label(show, fr.x + u * 0.8f, fr.y, fh, 0, A.uiPx, A.findQ.empty() ? al(t.dim, 210) : t.fg);
-    if (((int)(GetTime() * 2)) % 2 == 0) {
-        float cx = fr.x + u * 0.8f + (A.findQ.empty() ? 0 : textW(show, 0, A.uiPx) + 1);
-        fill(cx, fr.y + u * 0.45f, std::max(1.0f, A.dpi), fh - u * 0.9f, t.fg);
-    }
+    float tx = fr.x + u * 0.8f, tw = fr.width - u * 1.6f;
+    if (A.findQ.empty()) label("Find in chapter", tx, fr.y, fh, 0, A.uiPx, al(t.dim, 210));
+    editField(7, A.findQ, fr, tx, tw, 0.2f);
     Rectangle up{r.x + r.width - pad - ab * 2 - u * 0.3f, y, ab, fh}, dn{r.x + r.width - pad - ab, y, ab, fh};
     if (iconBtn(up, 0)) stepMatch(-1);
     if (iconBtn(dn, 2)) stepMatch(1);
@@ -2861,6 +3187,8 @@ void panelHelp() {
         {"B", "Bookmark this spot"}, {"L", "Library: bookmarks, recent"},
         {"V  S  I", "View, text settings, book info"}, {"Ctrl+O", "Open file"},
         {"Drag  Double-click", "Select text / word"}, {"Ctrl+C  Ctrl+A", "Copy / select all"},
+         {"Right-click text", "Copy, or search online (define)"}, {"Ctrl+D", "Search the selection online"},
+         {"Ctrl+A  Z  X  C  V", "Text boxes: select, undo, paste"},
         {"+  -  0", "Text size"}, {"D  F", "Next theme / serif-sans"},
         {"W", "Pages: single / dual / auto"}, {"Esc (in a book)", "Back to Home"}, {"Ctrl+,", "Settings"}, {"Backspace  Alt+Left", "Back after following a link"}, {"/  Ctrl+F (Home)", "Search the library"}, {"M", "Pin top bar"}, {"F11", "Fullscreen (Esc leaves)"}, {"Esc", "Close menu; on Home, quit"}, {"Q", "Quit"},
     };
@@ -3129,13 +3457,21 @@ void field(Rectangle r, std::string& s, int id, const char* ph, float rightPad =
     if (hv) A.hand = true;
     rr(r, u * 0.6f, al(t.fg, 12));
     rrl(r, u * 0.6f, std::max(1.0f, A.dpi) * (foc ? 1.6f : 1.0f), foc ? t.accent : al(t.dim, 110));
-    float tw = r.width - u * 1.8f - rightPad;
-    std::string shown = s.empty() ? "" : fitTail(s, tw, 0, A.uiPx);
-    if (s.empty()) label(ph, r.x + u * 0.9f, r.y, r.height, 0, A.uiPx, al(t.dim, 200));
-    else label(shown, r.x + u * 0.9f, r.y, r.height, 0, A.uiPx, t.fg);
-    if (foc && ((int)(GetTime() * 2)) % 2 == 0)
-        fill(r.x + u * 0.9f + textW(shown, 0, A.uiPx) + 1, r.y + r.height * 0.25f, std::max(1.0f, A.dpi), r.height * 0.5f, t.fg);
-    if (hv && A.click) { A.click = false; A.focus = id; A.focusSet = true; A.dirty = true; }
+    float tx = r.x + u * 0.9f, tw = r.width - u * 1.8f - rightPad;
+    if (s.empty()) label(ph, tx, r.y, r.height, 0, A.uiPx, al(t.dim, 200));
+    if (foc) { editField(id, s, r, tx, tw); return; }
+    if (!s.empty()) label(fitTail(s, tw, 0, A.uiPx), tx, r.y, r.height, 0, A.uiPx, t.fg);
+    if (hv && (A.click || A.rclick)) {   // gives the box the focus; the click also places the caret (a long text that is cut short shows its end, so the caret goes there)
+        bool right = !A.click;
+        A.click = false; A.rclick = false;
+        A.focus = id;
+        edSync(id, s);
+        std::vector<int> b;
+        std::vector<float> xs;
+        textedit::layout(s, [](uint32_t cp) { return A.fonts.adv(0, A.uiPx, cp); }, b, xs);
+        edOf(id).st.scrollX = 0;
+        edPointer(id, s, b, xs, tx, right ? 2 : 1, xs.back() <= tw);
+    }
 }
 
 const char* SORTS[5] = {"Recent", "Added", "Title", "Author", "Progress"};
@@ -3777,6 +4113,8 @@ void render() {
     ClearBackground(t.bg);
     A.frame++;
     A.focusSet = false;
+    bool ctxClick = A.ctxOn && A.click;   // a click while the right-click menu is open belongs to the menu alone
+    if (ctxClick) A.click = false;
     if (A.book) drawContent();
     UiFamily ui;
     A.block = A.modalOn();
@@ -3797,8 +4135,11 @@ void render() {
         case P_SET: panelSettings(); break;
         default: break;
     }
-    A.block = false;
+    A.block = A.ctxOn;
     drawModal();
+    A.block = false;
+    if (ctxClick) A.click = true;
+    drawCtxMenu();
     if (A.pressed && !A.focusSet && !A.editOn) A.focus = 0;  // click elsewhere leaves a text field
     drawToast();
     A.fonts.flush();
@@ -3832,21 +4173,22 @@ void onKey(int c) {
         else if (c == KEY_ENTER || c == KEY_KP_ENTER) openLinkNow();
         return;
     }
-    if (A.focus) {  // typing into a Home / Organize text field
-        std::string* fs = focusStr();
+    if (A.ctxOn) { if (c == KEY_ESCAPE) ctxClose(); return; }   // the right-click menu takes the keyboard until it closes
+    if (A.focus) {  // typing into a Home / Organize / Settings text field
         switch (c) {
             case KEY_ESCAPE: if (A.editOn) closeEdit(); else { A.focus = 0; A.dirty = true; } return;
             case KEY_ENTER: case KEY_KP_ENTER: if (A.editOn) commitEdit(); else if (A.focus == 6) { A.focus = 0; applyBooksPath(); } else { A.focus = 0; A.dirty = true; } return;
-            case KEY_TAB: if (A.editOn) { A.focus = 2 + ((A.focus - 2 + (shift ? 3 : 1)) % 4); A.dirty = true; } return;
-            case KEY_BACKSPACE: if (fs) { utf8Pop(*fs); A.dirty = true; } return;
-            case KEY_V:
-                if (ctrl && fs) if (const char* cb = GetClipboardText()) {
-                    for (; *cb && fs->size() < 160; ++cb) *fs += (*cb == '\n' || *cb == '\r' || *cb == '\t') ? ' ' : *cb;
+            case KEY_TAB:
+                if (A.editOn) {
+                    A.focus = 2 + ((A.focus - 2 + (shift ? 3 : 1)) % 4);
+                    if (std::string* ns = focusStr()) { edSync(A.focus, *ns); textedit::selectAll(A.fieldEd.st, *ns); }   // Tab selects what is in the next box
                     A.dirty = true;
                 }
                 return;
-            default: return;
+            default: break;
         }
+        editorKey(A.focus, c, ctrl && !alt, shift);
+        return;
     }
     if (A.menuOn) { if (c == KEY_ESCAPE) closeMenu(); return; }
 
@@ -3856,24 +4198,18 @@ void onKey(int c) {
             case KEY_ENTER: case KEY_KP_ENTER: stepMatch(shift ? -1 : 1); return;
             case KEY_DOWN: stepMatch(1); return;
             case KEY_UP: stepMatch(-1); return;
-            case KEY_BACKSPACE: findBackspace(); return;
-            case KEY_V:
-                if (ctrl) {
-                    if (const char* cb = GetClipboardText()) {
-                        std::string s;
-                        for (; *cb; ++cb) s += (*cb == '\n' || *cb == '\r' || *cb == '\t') ? ' ' : *cb;
-                        findAppend(s);
-                    }
-                }
-                return;
-            case KEY_C: if (ctrl) copySel(); return;
-            default: return;
+            case KEY_D: if (ctrl && !alt) { searchSelection(); return; } break;
+            case KEY_C: if (ctrl && !A.findEd.st.hasSel()) { copySel(); return; } break;   // nothing selected in the box: copy the book's selection, as before
+            default: break;
         }
+        editorKey(7, c, ctrl && !alt, shift);
+        return;
     }
 
     if (ctrl) {
         switch (c) {
             case KEY_C: copySel(); break;
+            case KEY_D: if (A.book) searchSelection(); break;
             case KEY_A: if (A.book) selectAll(); break;
             case KEY_F: if (A.book) openPanel(P_FIND); else { A.focus = 1; A.dirty = true; } break;
             case KEY_O: defer([] { openDialog(); }); break;
@@ -4018,8 +4354,13 @@ void onMouse(double now) {
         else if (CheckCollisionPointRec(m, A.holdR) && now >= A.holdNext) { A.click = true; A.clickRepeat = true; A.holdNext = now + 0.07; A.dirty = true; }
     }
     bool moved = d.x != 0 || d.y != 0;
-    if (moved && (A.panel != P_NONE || A.barT > 0.01f || down || A.chipScroll >= 0 || !A.book)) A.dirty = true;
-    if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && !A.book && A.panel == P_NONE) { A.rclick = true; A.dirty = true; }
+    if (moved && (A.panel != P_NONE || A.barT > 0.01f || down || A.chipScroll >= 0 || !A.book || A.ctxOn)) A.dirty = true;
+    if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+        if (A.ctxOn) ctxClose();   // a right-click elsewhere closes the menu and may open the next one
+        A.rclick = true;
+        A.dirty = true;
+        if (A.book && A.panel == P_NONE && !A.modalOn() && m.y < A.viewH && !(A.barT > 0.5f && m.y < barH())) openReaderMenu(m);
+    }
     A.pressed = pressed;
     float u = A.uiPx;
     if (!A.book && IsMouseButtonPressed(MOUSE_BUTTON_MIDDLE) && !A.modalOn() && A.hContentH > A.H + 1 && m.y > barH() &&
@@ -4032,6 +4373,7 @@ void onMouse(double now) {
     bool onBar = A.barT > 0.5f && m.y < barH();
 
     Vector2 wheel = GetMouseWheelMoveV();
+    if (wheel.y != 0 && A.ctxOn) ctxClose();
     if (wheel.y != 0 && !A.linkOn && !A.resetOn) {
         if (A.panel == P_TOC && A.book && m.x < tocPanelW()) { A.tocScroll -= wheel.y * u * 3; tocClamp(); A.dirty = true; }
         else if (A.panel != P_NONE && A.panel != P_TOC && CheckCollisionPointRec(m, A.pRect)) {
@@ -4047,7 +4389,7 @@ void onMouse(double now) {
 
     if (pressed) {
         A.pressLink = -1;
-        if (A.linkOn || A.resetOn) { A.click = true; A.dirty = true; }
+        if (A.linkOn || A.resetOn || A.ctxOn) { A.click = true; A.dirty = true; }
         else if (onBar) { A.click = true; A.dirty = true; }
         else if (A.panel == P_TOC && A.book) {
             if (m.x > tocPanelW()) closePanel();
@@ -4074,6 +4416,7 @@ void onMouse(double now) {
         if (i >= 0 && i != A.tocSel) { A.tocSel = i; A.dirty = true; }
     }
     if (released) {
+        A.fDrag = 0;
         if (A.pressLink >= 0) {  // a click, not a drag: follow the link
             int l = A.pressLink;
             A.pressLink = -1;
@@ -4254,23 +4597,23 @@ int main(int argc0, char** argv0) {
             static Rep REP[] = {{KEY_SPACE, 0.09, false, 0}, {KEY_PAGE_DOWN, 0.09, false, 0}, {KEY_PAGE_UP, 0.09, false, 0},
                                 {KEY_RIGHT, 0.09, false, 0}, {KEY_LEFT, 0.09, false, 0}, {KEY_DOWN, 0.03, false, 0},
                                 {KEY_UP, 0.03, false, 0}, {KEY_J, 0.03, false, 0}, {KEY_K, 0.03, false, 0},
-                                {KEY_BACKSPACE, 0.04, false, 0}};
+                                {KEY_BACKSPACE, 0.04, false, 0}, {KEY_DELETE, 0.04, false, 0}};
             for (auto& r : REP) {
                 if (!IsKeyDown(r.key)) { r.down = false; continue; }
                 if (!r.down) { r.down = true; r.next = now + 0.4; continue; }
-                if (now >= r.next) { r.next = now + r.every; A.keyRepeat = true; onKey(r.key); A.keyRepeat = false; }
+                if (now >= r.next) {
+                    bool box = (r.key == KEY_LEFT || r.key == KEY_RIGHT) && (A.focus || A.panel == P_FIND);   // the caret moves faster than a page turns
+                    r.next = now + (box ? 0.03 : r.every); A.keyRepeat = true; onKey(r.key); A.keyRepeat = false;
+                }
             }
         }
         int ch;
         bool typed = false;
         while ((ch = GetCharPressed()) != 0) {
-            if (A.panel == P_FIND && ch >= 32 && A.findQ.size() < 200) { putUtf8(A.findQ, (uint32_t)ch); typed = true; }
+            if (A.ctxOn) continue;
+            if (A.panel == P_FIND && ch >= 32) { if (edInsertChar(7, ch)) typed = true; }
             else if (A.swallowSlash && ch == '/') continue;
-            else if (A.focus && ch >= 32) {
-                std::string* fs = focusStr();
-                bool numOk = A.focus != 5 || (ch >= '0' && ch <= '9') || ch == '.';
-                if (fs && fs->size() < 160 && numOk) { putUtf8(*fs, (uint32_t)ch); A.dirty = true; }
-            }
+            else if (A.focus && ch >= 32) edInsertChar(A.focus, ch);
         }
         A.swallowSlash = false;
         if (typed) runFind(true);
