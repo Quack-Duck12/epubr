@@ -13,6 +13,7 @@
 #include "imgdecode.h"
 #include "libhash.h"
 #include "log.h"
+#include "testmods.h"
 #include "pages.h"
 #include "pathutil.h"
 #include "sqlite3.h"
@@ -53,6 +54,7 @@ static long long scalar(sqlite3* d, const char* sql) {
 }
 
 int main(int argc, char** argv) {
+    testInitModules();
     if (argc > 1 && std::string(argv[1]) == "--crash") {   // child process of test [7]: really crash, with a few steps behind it
         elog::init(argc > 2 ? argv[2] : "/tmp");
         elog::installCrashReport();

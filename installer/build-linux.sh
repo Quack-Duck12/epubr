@@ -51,12 +51,23 @@ APPDIR="$DIST/.stage-linux/AppDir"
 APPIMAGE_PATH="$DIST/epubr-$VERSION-linux-x64.AppImage"
 
 cd "$ROOT"
+# The program loads these from the modules folder next to the executable; a release without one of them cannot start.
+REQUIRED_MODULES="platform_linux store_sqlite format_epub layout_basic search_ecosia search_wiktionary"
 
 if [ "$SKIP_COMPILE" -eq 0 ]; then
     command -v make >/dev/null 2>&1 || { echo "GNU Make was not found. Install make and g++ (build-essential)." >&2; exit 1; }
+    # The application version is compiled into the program and every module (include/epubr/version.h): write the release
+    # version there for the build and put the original back afterwards.
+    VERSION_H="$ROOT/include/epubr/version.h"
+    VERSION_H_BACKUP="$(cat "$VERSION_H")"
+    trap 'printf "%s\n" "$VERSION_H_BACKUP" > "$VERSION_H"' EXIT
+    sed -i "s/#define EPUBR_VERSION \"[^\"]*\"/#define EPUBR_VERSION \"$VERSION\"/" "$VERSION_H"
     make -j"$JOBS" MODE=release build
 fi
 [ -f "$EXE" ] || { echo "Expected executable not found: $EXE" >&2; exit 1; }
+for m in $REQUIRED_MODULES; do
+    [ -f "$ROOT/modules/epubr_$m.so" ] || { echo "Module not found: modules/epubr_$m.so. Run make (it builds the modules too) or omit --skip-compile." >&2; exit 1; }
+done
 
 if [ "$NO_DEB" -eq 0 ] && ! command -v dpkg-deb >/dev/null 2>&1; then
     echo "dpkg-deb was not found. Install dpkg, or pass --no-deb." >&2
@@ -82,6 +93,11 @@ mkdir -p "$STAGE"
 # Stage the files. The program reads themes/ and fonts/ from the folder next to the executable.
 install -m 755 "$EXE" "$STAGE/epubr"
 strip "$STAGE/epubr" 2>/dev/null || true
+mkdir -p "$STAGE/modules"
+for m in $REQUIRED_MODULES; do
+    install -m 755 "$ROOT/modules/epubr_$m.so" "$STAGE/modules/epubr_$m.so"
+    strip --strip-unneeded "$STAGE/modules/epubr_$m.so" 2>/dev/null || true
+done
 for f in LICENSE LICENSE-miniz LICENSE-lexbor LICENSE-picosha2 LICENSE-tinycthread NOTICE-lexbor; do
     cp "$ROOT/$f" "$STAGE/"
 done
@@ -131,7 +147,7 @@ fi
 mkdir -p "$SHARE" "$BIN" "$APPS" "$ICONS"
 cp "$HERE/epubr" "$SHARE/epubr"
 chmod 755 "$SHARE/epubr"
-for d in themes fonts; do
+for d in modules themes fonts; do
     if [ -d "$HERE/$d" ]; then rm -rf "$SHARE/$d"; cp -r "$HERE/$d" "$SHARE/$d"; fi
 done
 for f in LICENSE LICENSE-miniz LICENSE-lexbor LICENSE-picosha2 LICENSE-tinycthread NOTICE-lexbor; do
@@ -166,7 +182,7 @@ if [ "$NO_DEB" -eq 0 ]; then
              "$DEBROOT/usr/share/icons/hicolor/256x256/apps"
     install -m 755 "$STAGE/epubr" "$DEBROOT/usr/share/epubr/epubr"
     ln -s /usr/share/epubr/epubr "$DEBROOT/usr/bin/epubr"
-    for d in themes fonts; do
+    for d in modules themes fonts; do
         [ -d "$STAGE/$d" ] && cp -r "$STAGE/$d" "$DEBROOT/usr/share/epubr/$d"
     done
     for f in LICENSE LICENSE-miniz LICENSE-lexbor LICENSE-picosha2 LICENSE-tinycthread NOTICE-lexbor; do
@@ -197,13 +213,13 @@ CTRL
     echo "Debian package: $DEB_PATH"
 fi
 
-# AppImage. The program finds themes/ and fonts/ next to its executable (via /proc/self/exe), which inside an
+# AppImage. The program finds modules/, themes/ and fonts/ next to its executable (via /proc/self/exe), which inside an
 # AppImage is usr/bin/ in the mounted image, so they go there. No FUSE is needed to build it
 # (APPIMAGE_EXTRACT_AND_RUN lets appimagetool itself run when it is the AppImage build of the tool).
 if [ "$NO_APPIMAGE" -eq 0 ]; then
     mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/doc/epubr"
     install -m 755 "$STAGE/epubr" "$APPDIR/usr/bin/epubr"
-    for d in themes fonts; do
+    for d in modules themes fonts; do
         [ -d "$STAGE/$d" ] && cp -r "$STAGE/$d" "$APPDIR/usr/bin/$d"
     done
     for f in LICENSE LICENSE-miniz LICENSE-lexbor LICENSE-picosha2 LICENSE-tinycthread NOTICE-lexbor; do

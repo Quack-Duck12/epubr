@@ -1,57 +1,34 @@
-// EPUB container: zip access, OPF spine, table of contents.
+// An open book. The work is done by a format module (EPUB today); this class keeps its handle and mirrors the
+// book's metadata, so the rest of the program reads fields and calls read() as it always did.
 #pragma once
-#include <cstdio>
 #include <string>
-#include <unordered_map>
 #include <vector>
-#include "miniz.h"
-
-struct TocEntry {
-    std::string label;
-    int spine;          // index into Epub::spine
-    std::string frag;   // anchor inside the chapter, may be empty
-    int level;
-};
+#include "booktypes.h"
+#include "bookpath.h"
+#include "doc.h"
 
 struct Epub {
     std::string detail;                 // extra diagnostics when load() fails (for the log)
-    std::vector<std::string> authors;   // every dc:creator, in order
+    std::vector<std::string> authors;   // every author, in order
     std::string title, author, publisher, language, coverPath, series;   // author: the authors joined with ", "
     float seriesNo = 0;                 // position in series, 0 if unknown
-    std::vector<std::string> spine;     // zip paths in reading order
-    std::vector<double> sizes;    // uncompressed bytes per spine item
-    std::vector<double> csizes;   // the same chapters' sizes inside the zip (compressed), for layout-independent page counts
+    std::vector<std::string> spine;     // paths in reading order
+    std::vector<double> sizes;          // uncompressed bytes per spine item
+    std::vector<double> csizes;         // compressed sizes, for layout-independent page counts
     std::vector<TocEntry> toc;
-    std::vector<std::string> fontFiles; // font resources the package manifest declares (zip paths)
-
+    std::vector<std::string> fontFiles; // font resources the book declares
     Epub() = default;
     Epub(const Epub&) = delete;
     Epub& operator=(const Epub&) = delete;
     ~Epub();
-
     bool load(const char* path, std::string& err, bool metaOnly = false);  // metaOnly: metadata, cover, chapter list and sizes; no table of contents
-    bool read(const std::string& name, std::string& out);
-    // A font file of the book. Fonts that META-INF/encryption.xml lists as obfuscated (IDPF or Adobe font
-    // mangling) are restored to the real font; the archive itself is never modified. err says why it failed.
-    bool readFont(const std::string& path, std::string& out, std::string& err);
-    // The manifest font a stylesheet's url() means: the exact path, or the same path in another letter case, or the
-    // only font with that file name. Empty if there is none.
-    std::string findFont(const std::string& path) const;
-
+    bool read(const std::string& name, std::string& out);                   // a file inside the book
+    bool readFont(const std::string& path, std::string& out, std::string& err);   // a font, de-obfuscated if the book mangles it
+    std::string findFont(const std::string& path) const;                    // the book's font a stylesheet's url() means, "" if none
+    // The chapter at spine index idx as blocks of runs. env carries the book-CSS switch and the embedded-font hooks.
+    bool loadChapter(int idx, const DocEnv& env, Chapter& out, std::string& err);
 private:
-    mz_zip_archive zip_{};
-    FILE* fp_ = nullptr;
-    bool open_ = false;
-    void parseNcx(const std::string& path, const std::vector<std::string>& idx);
-    void parseNav(const std::string& path);
-    int spineIndex(const std::string& path) const;
-    void parseEncryption();
-    std::string encKey(const std::string& path) const;
-    std::unordered_map<std::string, std::string> encUri_;           // zip path -> the EncryptionMethod Algorithm URI
-    std::unordered_map<std::string, int> enc_;                       // zip path -> 1 IDPF font mangling, 2 Adobe, 3 anything else (DRM)
-    std::vector<std::pair<std::string, std::string>> idents_;        // dc:identifier (id attribute, text), in document order
-    std::string uniqueId_;                                           // package@unique-identifier
+    void* h_ = nullptr;
+    const void* api_ = nullptr;
+    void closeHandle();
 };
-
-std::string resolvePath(const std::string& dir, const std::string& href);  // decoded, fragment stripped
-std::string fragOf(const std::string& href);                                // decoded #fragment, "" if none

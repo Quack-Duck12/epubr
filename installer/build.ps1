@@ -1,4 +1,5 @@
-# Build the Windows MSI and optional portable ZIP. Requires MinGW/GNU Make and WiX on PATH.
+# Build the Windows MSI and optional portable ZIP (the program, its modules folder, themes and fonts).
+# Requires MinGW/GNU Make and WiX on PATH.
 # Usage: .\installer\build.ps1 [-Version 1.2.3] [-SkipCompile] [-NoPortableZip]
 [CmdletBinding()]
 param(
@@ -12,6 +13,10 @@ $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $DistRoot = Join-Path $ProjectRoot 'dist'
 $StageDir = Join-Path $DistRoot 'epubr'
 $ExePath = Join-Path $ProjectRoot 'epubr.exe'
+$ModulesDir = Join-Path $ProjectRoot 'modules'
+$VersionHeader = Join-Path $ProjectRoot 'include\epubr\version.h'
+# The program loads these from the modules folder next to epubr.exe; a release without one of them cannot start.
+$RequiredModules = @('platform_win', 'store_sqlite', 'format_epub', 'layout_basic', 'search_ecosia', 'search_wiktionary')
 $WxsPath = Join-Path $PSScriptRoot 'Package.wxs'
 $MsiPath = Join-Path $DistRoot "epubr-$Version-windows-x64.msi"
 
@@ -30,6 +35,17 @@ if ($LASTEXITCODE -ne 0) {
     throw 'Could not install WixToolset.UI.wixext. Run: wix extension add -g WixToolset.UI.wixext'
 }
 
+# The application version is compiled into the program and every module (include\epubr\version.h); the release version
+# is written there for the build and the original is put back afterwards.
+if ($Version -notmatch '^\d+\.\d+\.\d+$') {
+    throw "Invalid MSI version '$Version'. Use a three-part numeric version such as 1.0.0 or 1.2.3."
+}
+$VersionHeaderOriginal = Get-Content $VersionHeader -Raw
+$VersionHeaderText = [regex]::Replace($VersionHeaderOriginal, '#define EPUBR_VERSION "[^"]*"', "#define EPUBR_VERSION `"$Version`"")
+if (-not $SkipCompile -and $VersionHeaderText -ne $VersionHeaderOriginal) {
+    [System.IO.File]::WriteAllText($VersionHeader, $VersionHeaderText)
+}
+
 if (-not $SkipCompile) {
     $make = Get-Command 'mingw32-make' -ErrorAction SilentlyContinue
     if (-not $make) { $make = Get-Command 'make' -ErrorAction SilentlyContinue }
@@ -40,7 +56,10 @@ if (-not $SkipCompile) {
         & $make.Source 'MODE=release' 'build'
         if ($LASTEXITCODE -ne 0) { throw "Compilation failed with exit code $LASTEXITCODE." }
     }
-    finally { Pop-Location }
+    finally {
+        Pop-Location
+        if ($VersionHeaderText -ne $VersionHeaderOriginal) { [System.IO.File]::WriteAllText($VersionHeader, $VersionHeaderOriginal) }
+    }
 }
 
 if (-not (Test-Path $ExePath -PathType Leaf)) {
@@ -50,6 +69,15 @@ if (-not (Test-Path $ExePath -PathType Leaf)) {
 if (Test-Path $StageDir) { Remove-Item $StageDir -Recurse -Force }
 New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 Copy-Item $ExePath (Join-Path $StageDir 'epubr.exe')
+
+# The modules (DLLs) the program loads at start, next to epubr.exe in a modules folder.
+$StageModules = Join-Path $StageDir 'modules'
+New-Item -ItemType Directory -Path $StageModules -Force | Out-Null
+foreach ($m in $RequiredModules) {
+    $dll = Join-Path $ModulesDir "epubr_$m.dll"
+    if (-not (Test-Path $dll -PathType Leaf)) { throw "Module not found: $dll. Run make (it builds the modules too) or omit -SkipCompile." }
+    Copy-Item $dll $StageModules
+}
 Copy-Item (Join-Path $ProjectRoot 'LICENSE') $StageDir
 Copy-Item (Join-Path $ProjectRoot 'LICENSE-miniz') $StageDir
 Copy-Item (Join-Path $ProjectRoot 'LICENSE-tinycthread') $StageDir

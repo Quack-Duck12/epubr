@@ -6,6 +6,7 @@
 #include "bookfonts.h"
 #include "layout.h"
 #include "log.h"
+#include "../v14/testmods.h"
 
 static int fails = 0;
 #define CHECK(c, msg) do { if (!(c)) { printf("  FAIL: %s\n", msg); ++fails; } else printf("  ok:   %s\n", msg); } while (0)
@@ -19,18 +20,15 @@ static bool openBook(Fonts& F, const char* path, Opened& o) {
     std::string err;
     if (!o.book->load(path, err)) { printf("load failed %s: %s\n", path, err.c_str()); return false; }
     F.clearBookFonts();
-    auto css = makeCssCache();
-    for (auto& sp : o.book->spine) {
-        std::string html; o.book->read(sp, html);
+    for (size_t i = 0; i < o.book->spine.size(); ++i) {
         DocEnv env;
         Epub* b = o.book.get();
-        env.read = [b](const std::string& p, std::string& out) { return b->read(p, out); };
-        env.css = css.get();
         bookfonts::attach(env, b, F, &g_on);
-        Chapter ch; size_t sl = sp.rfind('/');
-        parseChapter(html, sl == std::string::npos ? "" : sp.substr(0, sl), ch, env);
+        Chapter ch;
+        std::string cerr;
+        o.book->loadChapter((int)i, env, ch, cerr);     // the format module parses the chapter
         Layout L; LayoutIn in{600, 20, 1.5f, 800, 2.0f, 10, 10, true};
-        layoutChapter(F, ch, in, nullptr, L);
+        layoutChapter(F, ch, in, nullptr, L);           // the layout module lays it out
         o.chs.push_back(std::move(ch)); o.lays.push_back(std::move(L));
     }
     return true;
@@ -57,6 +55,7 @@ static unsigned long long frameHash(Fonts& F, const Layout& L) {
 }
 
 int main() {
+    testInitModules();
     elog::init("/tmp/fonttest-log");
     SetTraceLogLevel(LOG_NONE);
     InitWindow(700, 900, "fonttest");

@@ -12,6 +12,7 @@
 #include <map>
 #include "covers.h"
 #include "log.h"
+#include "testmods.h"
 
 namespace fs = std::filesystem;
 static int fails = 0, passes = 0;
@@ -25,6 +26,7 @@ static bool hasWarn(const covers::Result& r, const char* prefix) {
 }
 
 int main(int argc, char** argv) {
+    testInitModules();
     if (argc < 2) { printf("usage: test_covers <fixture dir>\n"); return 2; }
     std::string dir = argv[1];
     std::string logDir = (fs::temp_directory_path() / "epubr-covers-test").string();

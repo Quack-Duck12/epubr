@@ -30,6 +30,7 @@
 
     <Feature Id="Main" Title="epubr" Level="1">
       <ComponentGroupRef Id="ApplicationFiles" />
+      <ComponentGroupRef Id="Modules" />
       <ComponentGroupRef Id="BundledThemes" />
       <ComponentGroupRef Id="BundledFonts" />
       <ComponentGroupRef Id="Shortcuts" />
@@ -41,6 +42,7 @@
     <WixVariable Id="WixUILicenseRtf" Value="installer\License.rtf" />
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="epubr">
+        <Directory Id="MODULESFOLDER" Name="modules" />
         <Directory Id="THEMESFOLDER" Name="themes" />
         <Directory Id="FONTSFOLDER" Name="fonts" />
       </Directory>
@@ -77,6 +79,29 @@
   </Fragment>
 
   <Fragment>
+    <!-- The program loads its modules from this folder at start (modules/epubr_<name>.dll). build.ps1 stages them in dist\epubr\modules
+         and stops if one is missing; add a Component here for every module you add. -->
+    <ComponentGroup Id="Modules" Directory="MODULESFOLDER">
+      <Component Id="ModulePlatformWin" Guid="*">
+        <File Source="dist\epubr\modules\epubr_platform_win.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="ModuleStoreSqlite" Guid="*">
+        <File Source="dist\epubr\modules\epubr_store_sqlite.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="ModuleFormatEpub" Guid="*">
+        <File Source="dist\epubr\modules\epubr_format_epub.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="ModuleLayoutBasic" Guid="*">
+        <File Source="dist\epubr\modules\epubr_layout_basic.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="ModuleSearchEcosia" Guid="*">
+        <File Source="dist\epubr\modules\epubr_search_ecosia.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="ModuleSearchWiktionary" Guid="*">
+        <File Source="dist\epubr\modules\epubr_search_wiktionary.dll" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
     <ComponentGroup Id="BundledThemes" Directory="THEMESFOLDER">
       <Component Id="Theme01" Guid="*">
         <File Source="dist\epubr\themes\01-paper.theme" KeyPath="yes" />

@@ -23,9 +23,12 @@ bool loadAll(Loaded& out, std::string& err);
 struct Tx {   // groups writes into one transaction (nesting is fine)
     Tx();
     ~Tx();
+    Tx(const Tx&) = delete;
+    Tx& operator=(const Tx&) = delete;
     void fail();   // roll back instead of committing
     bool owner;
     bool failed = false;
+    void* h = nullptr;   // the store module's transaction
 };
 
 bool saveBook(Recent& b, std::string& err);                 // insert or update, with authors, tags, category, series

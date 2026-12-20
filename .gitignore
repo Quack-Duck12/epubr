@@ -9,3 +9,8 @@ epubr.exe
 # lexbor is compiled on the first build
 /lib/*/liblexbor.a
 /lib/*/libsqlite3.a
+/lib/*/liblexbor_pic.a
+/lib/*/libsqlite3_pic.a
+
+# the modules (epubr_<name>.dll / .so) that make builds next to the program
+/modules/

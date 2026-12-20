@@ -1,5 +1,7 @@
 # Windows installer
 
+Every package contains the program (`epubr` / `epubr.exe`), its `modules` folder of shared libraries (the program does not start without it) and the themes and fonts folders. The release scripts check that all required modules were built and stop if one is missing; see [`docs/MODULES.md`](../docs/MODULES.md).
+
 The WiX Toolset v4+ schema configuration (also usable with WiX v7) creates a per-machine x64 MSI with a standard Windows Installer wizard. It lets the user choose the install directory (default: `Program Files\epubr`), displays the project license, adds Start Menu shortcuts for launching and uninstalling, and registers `epubr` as an available handler for `.epub` files. The MSI also registers normal publisher, product name, version and icon metadata in Windows Installed Apps / Programs and Features.
 
 ## Build
@@ -17,7 +19,7 @@ then creates:
 - `dist\epubr-14.3.1-windows-x64.msi`
 - `dist\epubr-14.3.1-portable-windows-x64.zip`
 
-Override the MSI product version with `-Version 1.2.3`. The script updates only `Package/@Version`; it leaves the Windows Installer engine requirement (`InstallerVersion`) unchanged. Use `-SkipCompile` to package an
+Override the MSI product version with `-Version 1.2.3`. The script updates `Package/@Version` and writes the same version into `include/epubr/version.h` for the build (the program and every module report it in `--modules-info`; the original header is restored afterwards); it leaves the Windows Installer engine requirement (`InstallerVersion`) unchanged. Use `-SkipCompile` to package an
 already-built `epubr.exe`, or `-NoPortableZip` to skip the ZIP.
 
 ## .epub association behavior
@@ -40,6 +42,8 @@ Uninstall `epubr` from **Settings > Apps > Installed apps > epubr > Uninstall**,
 epubr stores per-user settings, the library (books, categories, tags, series, reading positions) and bookmarks in a SQLite database, `%APPDATA%\epubr\library.db`. The installer does not place user data under Program Files and does not remove it during uninstall. The application writes a daily backup to `%APPDATA%\epubr\backups\library-YYYY-MM-DD.db` (the newest 7 are kept); users can also export or restore backups from Library. An older `state.ini` is imported automatically on first launch. The app's Copy to Books / Move to Books actions target `%USERPROFILE%\Books`.
 
 ## Linux packages
+
+(The tarball, `.deb` and AppImage all carry the `modules` folder next to the program; the program finds it from its own path, so a symlink such as `/usr/bin/epubr` works.)
 
 Run on Linux (needs `g++ make libgl-dev libx11-dev`, plus `dpkg-deb` for the `.deb` and `appimagetool` on `PATH` for the AppImage):
 
