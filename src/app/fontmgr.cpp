@@ -1,4 +1,5 @@
 #include "app.h"
+#include "locations.h"
 
 namespace app {
 
@@ -19,11 +20,9 @@ void loadFontFolders() {
     };
     std::string fd = fontsDir();
     if (!fd.empty()) { fs::create_directories(fs::u8path(fd), ec); addDir(fs::u8path(fd)); }
-    fs::path exe = pu::toPath(pu::exeDir());
-    addDir(exe / "fonts");
-    addDir(exe / "assets" / "fonts");
-    addDir(exe / ".." / "assets" / "fonts");
-    addDir(fs::current_path(ec) / "assets" / "fonts");
+    std::string where;   // bundled fonts: next to the program first, then the per-user install, then the system install
+    for (auto& d : loc::resourceDirs("fonts")) { addDir(fs::u8path(d.path)); where += (where.empty() ? "" : "; ") + d.origin + " " + d.path; }
+    elog::debug("Font folders (best first): " + (fd.empty() ? std::string() : "yours " + fd + "; ") + where);
     std::vector<std::string> v;
     for (auto& d : dirs) v.push_back(pu::toUtf8(d));
     fontlib::setPackedFolders(v);

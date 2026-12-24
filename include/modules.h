@@ -14,15 +14,19 @@ struct Info {
     std::string name, kind, build, path;
     uint32_t version = 0;
     bool isStatic = false;      // linked into the program instead of loaded from a file
-    bool userFolder = false;    // came from the user's own modules folder
+    bool userFolder = false;    // came from the user's own modules folder (settings folder)
+    std::string origin;         // "override", "local", "user", "system" (where it was found), "plugins" (user plug-in folder), "built in"
     const EpubrModuleInfo* info = nullptr;
+    void (*shutdownFn)(void) = nullptr;   // only set when the descriptor's advertised size covers the field
 };
 
 // Stage 1 loads the platform module (needed before the log can be opened); stage 2 loads everything else.
 // Both return false with a text for the user when a required module is missing or unusable.
 bool loadPlatform(std::string& fatal);
 bool loadRest(std::string& fatal);
-void shutdown();
+// Calls the shutdown function of every accepted module, once, in the reverse order of acceptance (so a module is shut
+// down before the modules it was loaded after). A module that was refused is never shut down; calling this again does nothing.
+void shutdown();                 // calls each accepted module's shutdown once, newest first; safe to call again
 void showFatal(const std::string& text);   // a message the user sees even before any window exists
 bool ready();                    // every required module is loaded
 
@@ -39,5 +43,5 @@ std::string setting(const std::string& key);
 
 const std::vector<Info>& list();
 std::string describe();                                        // for --modules-info and the log
-std::string folder();                                          // where the modules were looked for ("(built in)" for a static build)
+std::string folder();                                          // the folder the modules are looked for first ("(built in)" for a static build)
 }  // namespace modules

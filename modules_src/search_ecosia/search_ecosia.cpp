@@ -20,7 +20,7 @@ const EpubrSearchApi API = {sizeof(EpubrSearchApi), "ecosia", "Ecosia (define ..
 const EpubrModuleInfo INFO = {sizeof(EpubrModuleInfo), EPUBR_ABI_MAJOR, EPUBR_ABI_MINOR, 1, "search_ecosia", EPUBR_KIND_SEARCH, EPUBR_VERSION, &API, nullptr};
 }  // namespace
 
-extern "C" EPUBR_EXPORT const EpubrModuleInfo* EPUBR_ENTRY(search_ecosia)(const EpubrHostApi* host) {
+EPUBR_MODULE_ENTRY(search_ecosia)(const EpubrHostApi* host) {
     epubr_module_init(host);
     return &INFO;
 }

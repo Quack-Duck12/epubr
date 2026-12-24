@@ -68,6 +68,8 @@ typedef struct EpubrLayoutApi {
     void (*free_layout)(const EpubrLayoutC* l);
 } EpubrLayoutApi;
 
+#define EPUBR_LAYOUT_API_MIN_SIZE EPUBR_FIELD_END(EpubrLayoutApi, free_layout)
+
 #ifdef __cplusplus
 }
 #endif

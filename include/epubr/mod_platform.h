@@ -44,6 +44,8 @@ typedef struct EpubrPlatformApi {
     void (*install_crash_handler)(void (*report)(const char* what));
 } EpubrPlatformApi;
 
+#define EPUBR_PLATFORM_API_MIN_SIZE EPUBR_FIELD_END(EpubrPlatformApi, install_crash_handler)
+
 #ifdef __cplusplus
 }
 #endif

@@ -43,7 +43,7 @@ const EpubrLayoutApi API = {sizeof(EpubrLayoutApi), l_layout, l_free};
 const EpubrModuleInfo INFO = {sizeof(EpubrModuleInfo), EPUBR_ABI_MAJOR, EPUBR_ABI_MINOR, 1, "layout_basic", EPUBR_KIND_LAYOUT, EPUBR_VERSION, &API, nullptr};
 }  // namespace
 
-extern "C" EPUBR_EXPORT const EpubrModuleInfo* EPUBR_ENTRY(layout_basic)(const EpubrHostApi* host) {
+EPUBR_MODULE_ENTRY(layout_basic)(const EpubrHostApi* host) {
     epubr_module_init(host);
     return &INFO;
 }

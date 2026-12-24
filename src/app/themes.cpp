@@ -1,4 +1,5 @@
 #include "app.h"
+#include "locations.h"
 
 namespace app {
 
@@ -115,11 +116,11 @@ void loadThemes() {
     std::string cd = themesDir();
     fs::path userDir = cd.empty() ? fs::path() : fs::u8path(cd);
     if (!cd.empty()) { fs::create_directories(userDir, ec); addDir(userDir); }
-    fs::path exe = pu::toPath(pu::exeDir());
-    addDir(exe / "themes");
-    addDir(exe / "assets" / "themes");
-    addDir(exe / ".." / "assets" / "themes");
-    addDir(fs::current_path(ec) / "assets" / "themes");
+    // Bundled themes: the copy next to the program first (a development build or a portable folder), then the per-user
+    // install, then the system install. A file of the same name in an earlier folder wins; your own folder above wins over all.
+    std::string where;
+    for (auto& d : loc::resourceDirs("themes")) { addDir(fs::u8path(d.path)); where += (where.empty() ? "" : "; ") + d.origin + " " + d.path; }
+    elog::debug("Theme folders (best first): " + (cd.empty() ? std::string() : "yours " + cd + "; ") + where);
     bool any = false;
     for (auto& d : dirs) if (!themeFilesIn(d).empty()) any = true;
     if (!any && !cd.empty()) { writeDefaultThemes(userDir); addDir(userDir); }  // nothing anywhere: write the built-ins as editable examples

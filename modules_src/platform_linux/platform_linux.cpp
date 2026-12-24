@@ -189,4 +189,4 @@ const EpubrModuleInfo INFO = {sizeof(EpubrModuleInfo), EPUBR_ABI_MAJOR, EPUBR_AB
 
 }  // namespace
 
-extern "C" EPUBR_EXPORT const EpubrModuleInfo* EPUBR_ENTRY(platform_linux)(const EpubrHostApi*) { return &INFO; }
+EPUBR_MODULE_ENTRY(platform_linux)(const EpubrHostApi*) { return &INFO; }

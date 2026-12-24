@@ -9,7 +9,7 @@ Minimal EPUB reader. C++17, raylib 6.2, stb_truetype, stb_image, miniz, lexbor, 
 ## Documentation map
 
 - This README explains how to build and use epubr, and describes its supported formats and limits.
-- [`docs/MODULES.md`](docs/MODULES.md) describes the module architecture (the program, its `modules` folder, the interfaces) and how to write a module.
+- The wiki page **Modules** (the `wiki/` submodule) is the full guide to the module system: how it works, how to build it and how to write a module. [`docs/MODULES.md`](docs/MODULES.md) is the short reference kept with the code.
 - [`installer/README.md`](installer/README.md) covers Windows and Linux packages and releases.
 - [`assets/fonts/README.txt`](assets/fonts/README.txt) explains how to add fonts and font substitutions.
 - `make help` lists the available build targets and warning options.
@@ -25,7 +25,7 @@ raylib is prebuilt in `lib/`. The first build compiles lexbor (HTML/CSS parsing)
 
 Linux needs `g++`, GNU Make, `libgl-dev` and `libx11-dev` (Fedora: `gcc-c++`, `make`, `mesa-libGL-devel`, `libX11-devel`). `zenity` or `kdialog` enables the Linux Open File dialog; drag-and-drop works without either. Windows builds use MinGW/MSYS2 and produce a static executable with the app icon.
 
-epubr is a small program plus **modules** (`epubr_<name>.dll` or `.so`) that it loads from a `modules` folder next to it: `make` builds both, and they must stay together (installers and portable archives do this for you). `epubr --modules-info` lists what was loaded; `make STATIC_MODULES=1` builds one single executable with the modules built in, for tests and debugging. See [`docs/MODULES.md`](docs/MODULES.md). On Windows `make` works with MinGW-w64 (MSYS2) and with llvm-mingw.
+epubr is a small program plus **modules** (`epubr_<name>.dll` or `.so`) that it loads from a `modules` folder next to it: `make` builds both, and they must stay together (installers and portable archives do this for you). `epubr --modules-info` lists what was loaded; `make STATIC_MODULES=1` builds one single executable with the modules built in, for tests and debugging. See [`docs/MODULES.md`](docs/MODULES.md). On Windows `make` works with MinGW-w64 (MSYS2) and with llvm-mingw. A folder dropped into `modules_src/` is built as a module without editing any build file. `make test` (Linux) builds the single-executable configuration and runs the test suite.
 
 Run `./epubr book.epub` on Linux or `.\epubr.exe book.epub` on Windows. You can also drop an EPUB onto the window. With no file argument, epubr opens Home.
 
@@ -362,15 +362,15 @@ failed and the last 24 steps before it, even with Detailed logging off.
 raylib 6.x changed three things the program relied on; it now handles them itself, so it behaves the same with raylib 5.5 and 6.x:
 
 - **JPEG.** raylib 6.x is built with `SUPPORT_FILEFORMAT_JPG 0` by default, so `LoadImageFromMemory` refuses every JPEG (and
-  most EPUB covers and illustrations are JPEG). Pictures are decoded by the program's own stb_image (`host/core/imgdecode.cpp`,
+  most EPUB covers and illustrations are JPEG). Pictures are decoded by the program's own stb_image (`src/core/imgdecode.cpp`,
   JPEG including progressive, PNG, GIF first frame, BMP, TGA; at most 16384 pixels a side and 256 MB decoded). The raylib
   library needs no special build flags for this.
 - **Display scale.** `GetWindowScaleDPI()` answers 1.0 in raylib 6.x unless `FLAG_WINDOW_HIGHDPI` is set, which made the whole
-  interface small on a scaled display. `windowScale()` (`host/gfx/winscale.cpp`) asks the monitor directly and re-checks every few
+  interface small on a scaled display. `windowScale()` (`src/gfx/winscale.cpp`) asks the monitor directly and re-checks every few
   frames, so dragging the window to a monitor with another scale works. `EPUBR_SCALE=1.5` in the environment forces a value
   (0.5 to 4) if a display reports it wrongly.
 - **Outlines.** `DrawRectangleRoundedLinesEx` draws its line outside the rectangle in 5.5 and inside it in 6.x, which shrank
-  every border. `rrl()` (`host/gfx/shapes.cpp`) draws the 5.5 picture with either version.
+  every border. `rrl()` (`src/gfx/shapes.cpp`) draws the 5.5 picture with either version.
 
 The mouse cursor is set only when it changes (raylib creates a new cursor object on every `SetMouseCursor` call). With Detailed
 logging on, a frame that takes over 50 ms to draw and present is logged with what was on screen (reading or library, panel,
@@ -380,7 +380,7 @@ window size, scale, covers loaded), at most once a second.
 
 The `makefile` builds the C/C++ application and the lexbor and SQLite libraries. Use `make debug` for a debug build, `make run` to build and launch, and `make clean` to remove the current platform's objects and executable. `make help` lists all targets and configurable warning flags.
 
-The program is split into `host/` (the program), `modules_src/` (the modules) and `include/` (headers); [`docs/MODULES.md`](docs/MODULES.md) has the source map. The test scripts are Linux-only and compile focused harnesses directly from the source, with the modules built in:
+The program is split into `src/` (the program), `modules_src/` (the modules) and `include/` (headers); [`docs/MODULES.md`](docs/MODULES.md) has the source map. The test scripts are Linux-only and compile focused harnesses directly from the source, with the modules built in:
 
 | Command | Coverage | Additional requirements |
 |---|---|---|

@@ -119,7 +119,7 @@ const EpubrModuleInfo INFO = {sizeof(EpubrModuleInfo), EPUBR_ABI_MAJOR, EPUBR_AB
 
 }  // namespace
 
-extern "C" EPUBR_EXPORT const EpubrModuleInfo* EPUBR_ENTRY(format_epub)(const EpubrHostApi* host) {
+EPUBR_MODULE_ENTRY(format_epub)(const EpubrHostApi* host) {
     epubr_module_init(host);
     return &INFO;
 }

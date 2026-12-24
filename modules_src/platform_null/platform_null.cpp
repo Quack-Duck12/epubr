@@ -32,4 +32,4 @@ const EpubrPlatformApi API = {sizeof(EpubrPlatformApi), "Test", 0, pick, confirm
 const EpubrModuleInfo INFO = {sizeof(EpubrModuleInfo), EPUBR_ABI_MAJOR, EPUBR_ABI_MINOR, 1, "platform_null", EPUBR_KIND_PLATFORM, EPUBR_VERSION, &API, nullptr};
 }  // namespace
 
-extern "C" EPUBR_EXPORT const EpubrModuleInfo* EPUBR_ENTRY(platform_null)(const EpubrHostApi*) { return &INFO; }
+EPUBR_MODULE_ENTRY(platform_null)(const EpubrHostApi*) { return &INFO; }

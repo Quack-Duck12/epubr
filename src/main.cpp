@@ -1,4 +1,4 @@
-// epubr - minimal EPUB reader. Startup and the main loop; everything else is in host/app and host/ui.
+// epubr - minimal EPUB reader. Startup and the main loop; everything else is in src/app and src/ui.
 #include "app/app.h"
 
 using namespace app;
@@ -29,7 +29,7 @@ int main(int argc0, char** argv0) {
         elog::error("Unhandled exception, epubr is closing: " + what + " | last steps: " + elog::crumbs());
         std::abort();
     });
-    if (!modules::loadRest(fatal)) { elog::error(fatal); modules::showFatal(fatal); return 1; }
+    if (!modules::loadRest(fatal)) { elog::error(fatal); modules::showFatal(fatal); modules::shutdown(); return 1; }   // the modules that did load are shut down too
     elog::info(modules::describe());
     std::string file, shotPanel, shotFind;
     int shotChap = -1, shotTheme = -1, shotDim = -1;
@@ -59,8 +59,8 @@ int main(int argc0, char** argv0) {
         else if (a == "--menu") shotMenu = true;
         else if (a == "--w" && i + 1 < argc) shotW = atoi(argv[++i]);
         else if (a == "--h" && i + 1 < argc) shotH = atoi(argv[++i]);
-        else if (a == "--modules-info") { printf("%s", modules::describe().c_str()); return 0; }
-        else if (a == "-h" || a == "--help") { printf("usage: epubr [book.epub] [--modules-info]\n"); return 0; }
+        else if (a == "--modules-info") { printf("%s", modules::describe().c_str()); modules::shutdown(); return 0; }
+        else if (a == "-h" || a == "--help") { printf("usage: epubr [book.epub] [--modules-info]\n"); modules::shutdown(); return 0; }
         else file = a;
     }
 

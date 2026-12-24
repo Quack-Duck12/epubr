@@ -16,8 +16,8 @@ The script runs `mingw32-make MODE=release build` (or `make` if that is the
 available command), stages the executable and licenses under `dist\epubr`,
 then creates:
 
-- `dist\epubr-14.3.1-windows-x64.msi`
-- `dist\epubr-14.3.1-portable-windows-x64.zip`
+- `dist\epubr-14.5.1-windows-x64.msi`
+- `dist\epubr-14.5.1-portable-windows-x64.zip`
 
 Override the MSI product version with `-Version 1.2.3`. The script updates `Package/@Version` and writes the same version into `include/epubr/version.h` for the build (the program and every module report it in `--modules-info`; the original header is restored afterwards); it leaves the Windows Installer engine requirement (`InstallerVersion`) unchanged. Use `-SkipCompile` to package an
 already-built `epubr.exe`, or `-NoPortableZip` to skip the ZIP.

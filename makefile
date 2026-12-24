@@ -31,6 +31,7 @@ ifeq ($(OS),Windows_NT)
 endif
 OBJ_BASE_DIR := obj
 MOD_DIR := modules
+DIST_DIR := dist
 
 # Add your custom libraries here (e.g., -lglfw3 -lbox2d)
 CUSTOM_LIBS  :=
@@ -85,7 +86,16 @@ endif
 # ========================
 # Build mode default
 # ========================
-MODE ?= release
+# The goals decide the mode (there is no second make process): debug and debug-run build in debug mode, test in the
+# single-executable configuration; the command line (MODE=..., STATIC_MODULES=1) always wins.
+ifneq ($(filter debug debug-run,$(MAKECMDGOALS)),)
+    MODE := debug
+else
+    MODE ?= release
+endif
+ifneq ($(filter test,$(MAKECMDGOALS)),)
+    STATIC_MODULES := 1
+endif
 STATIC_MODULES ?=
 
 # OS-specific object directory with build mode
@@ -118,7 +128,7 @@ MKDIR_CMD = $(call MKDIR_FN,$(OBJ_DIR))
 # ========================
 # Include + lib paths
 # ========================
-INCLUDES := -I"$(CURDIR)/include" -I"$(CURDIR)/third_party" -I"$(CURDIR)/third_party/lexbor" -I"$(CURDIR)/third_party/sqlite" -I"$(CURDIR)/third_party/tinycthread" -I"$(CURDIR)/host/app"
+INCLUDES := -I"$(CURDIR)/include" -I"$(CURDIR)/third_party" -I"$(CURDIR)/third_party/lexbor" -I"$(CURDIR)/third_party/sqlite" -I"$(CURDIR)/third_party/tinycthread" -I"$(CURDIR)/src/app"
 LIBDIRS := -L"$(CURDIR)/lib/$(PLATFORM)" -L"$(CURDIR)/lib"
 # lexbor and SQLite are built position independent (they end up inside the module libraries)
 # (on Windows the libraries are not position independent code, so the ones in lib/Windows are used as they are)
@@ -145,55 +155,85 @@ CXXFLAGS := $(CXX_STD_FLAGS) $(WARNING_FLAGS) $(CUSTOM_FLAGS) $(OPT) $(MODE_DEFS
 MOD_FLAGS := $(PIC) -fvisibility=hidden -fvisibility-inlines-hidden
 
 # ========================
-# Sources
+# Sources and module discovery
 # ========================
-# The program: host/, plus a few helpers shared with the modules (modules_src/common).
-HOST_DIRS := host host/app host/ui host/core host/gfx host/modules
+# rwildcard <dir> <pattern>: files below a folder, at any depth (works with cmd.exe, no external tools)
+rwildcard = $(foreach d,$(wildcard $(1:=/*)),$(call rwildcard,$(d),$(2)) $(filter $(subst *,%,$(2)),$(d)))
+
+# The program: everything in src/, plus a few helpers shared with the modules (modules_src/common).
+MODSRC := modules_src
 COMMON_HOST := bookpath chapter_flat library_util log_op
-HOST_CPP := $(foreach d,$(HOST_DIRS),$(wildcard $(d)/*.cpp)) $(addprefix modules_src/common/,$(addsuffix .cpp,$(COMMON_HOST)))
+HOST_CPP := $(sort $(call rwildcard,src,*.cpp) $(addprefix $(MODSRC)/common/,$(addsuffix .cpp,$(COMMON_HOST))))
 HOST_C := third_party/miniz/miniz.c third_party/tinycthread/tinycthread.c
 
-# The modules: own sources, helpers they share with the program, C sources, libraries.
-MODS := $(PLATFORM_MODULE) store_sqlite format_epub layout_basic search_ecosia search_wiktionary
-SHARED_BASE := modules_src/common/module_support.cpp modules_src/common/log_shim.cpp modules_src/common/log_op.cpp
-mod_platform_win_SRC := modules_src/platform_win/platform_win.cpp
-mod_platform_win_LIBS := -lcomdlg32 -lshell32 -lole32
-mod_platform_linux_SRC := modules_src/platform_linux/platform_linux.cpp
-mod_platform_null_SRC := modules_src/platform_null/platform_null.cpp
-mod_store_sqlite_SRC := modules_src/store_sqlite/store_module.cpp modules_src/store_sqlite/db.cpp
-mod_store_sqlite_SHARE := modules_src/common/library_util.cpp host/core/pathutil.cpp $(SHARED_BASE)
-mod_store_sqlite_LIBS := $(SQLLIB)
-mod_format_epub_SRC := modules_src/format_epub/format_module.cpp modules_src/format_epub/epub.cpp modules_src/format_epub/doc.cpp
-mod_format_epub_SHARE := modules_src/common/bookpath.cpp modules_src/common/chapter_flat.cpp host/core/pathutil.cpp $(SHARED_BASE)
-mod_format_epub_CSRC := third_party/miniz/miniz.c
-mod_format_epub_LIBS := $(LEXLIB)
-mod_layout_basic_SRC := modules_src/layout_basic/layout.cpp modules_src/layout_basic/layout_module.cpp
-mod_layout_basic_SHARE := modules_src/common/chapter_flat.cpp $(SHARED_BASE)
-mod_search_ecosia_SRC := modules_src/search_ecosia/search_ecosia.cpp
-mod_search_ecosia_SHARE := modules_src/common/module_support.cpp
-mod_search_wiktionary_SRC := modules_src/search_wiktionary/search_wiktionary.cpp
-mod_search_wiktionary_SHARE := modules_src/common/module_support.cpp
+# A module is a folder under modules_src/ that contains sources (modules_src/common is not a module: it holds helpers).
+# Dropping a new folder there is all it takes: it is found, compiled (every .cpp/.c below it, any depth) and linked into
+# modules/epubr_<folder>.dll|.so. An optional module.mk in the folder (a makefile fragment) can set:
+#   MOD_SHARE   extra source files (paths from the project root) compiled into this module, e.g. helpers from modules_src/common
+#   MOD_LIBS    libraries: the words lexbor and sqlite, or linker flags such as -lshell32
+#   MOD_OS      the platforms it is for (Windows Linux macOS); default: all
+#   MOD_DEFAULT no = not part of a normal build (make modules/epubr_<folder>.so builds it on request)
+# Every module also gets modules_src/common/{module_support,log_shim,log_op}.cpp. See docs/MODULES.md.
+MOD_BASE := $(MODSRC)/common/module_support.cpp $(MODSRC)/common/log_shim.cpp $(MODSRC)/common/log_op.cpp
+MOD_CANDIDATES := $(patsubst $(MODSRC)/%/,%,$(wildcard $(MODSRC)/*/))
+ALL_MODS := $(sort $(foreach m,$(filter-out common,$(MOD_CANDIDATES)),$(if $(call rwildcard,$(MODSRC)/$(m),*.cpp) $(call rwildcard,$(MODSRC)/$(m),*.c),$(m))))
 
-ifneq ($(STATIC_MODULES),)
-# one executable: the modules' own sources join the program (the shared helpers are already in it)
-MOD_STATIC_SRC := $(foreach m,$(MODS),$(mod_$(m)_SRC)) $(mod_platform_null_SRC)   # the null platform is there for tests: EPUBR_PLATFORM=null
-HOST_CPP += $(MOD_STATIC_SRC)
-HOST_C += $(foreach m,$(MODS),$(mod_$(m)_CSRC))
-HOST_C := $(sort $(HOST_C))
+define LOAD_MODULE
+MOD_SHARE :=
+MOD_LIBS :=
+MOD_OS :=
+MOD_DEFAULT := yes
+-include $(MODSRC)/$(1)/module.mk
+mod_$(1)_CPP := $$(sort $$(call rwildcard,$(MODSRC)/$(1),*.cpp))
+mod_$(1)_C := $$(sort $$(call rwildcard,$(MODSRC)/$(1),*.c))
+mod_$(1)_SHARE := $$(MOD_SHARE)
+mod_$(1)_LIBS := $$(MOD_LIBS)
+mod_$(1)_OS := $$(MOD_OS)
+mod_$(1)_DEFAULT := $$(MOD_DEFAULT)
+endef
+$(foreach m,$(ALL_MODS),$(eval $(call LOAD_MODULE,$(m))))
+
+os_ok = $(if $(mod_$(1)_OS),$(filter $(PLATFORM),$(mod_$(1)_OS)),yes)
+OS_MODS := $(foreach m,$(ALL_MODS),$(if $(call os_ok,$(m)),$(m)))                       # usable on this platform
+MODS := $(foreach m,$(OS_MODS),$(if $(filter yes,$(mod_$(m)_DEFAULT)),$(m)))           # built by default
+
+NO_MODULE_GOALS := clean clean-output purge help info lexbor sqlite
+ifeq ($(strip $(MODS)),)
+ifneq ($(filter-out $(NO_MODULE_GOALS),$(or $(MAKECMDGOALS),all)),)
+$(error No modules found for $(PLATFORM) in $(MODSRC)/. A module is a folder there that contains .cpp files; see docs/MODULES.md)
+endif
 endif
 
-HOST_OBJS := $(addprefix $(OBJ_DIR)/,$(notdir $(HOST_CPP:.cpp=.o))) $(addprefix $(OBJ_DIR)/,$(notdir $(HOST_C:.c=.o)))
-SRC_VPATH := $(sort $(dir $(HOST_CPP) $(HOST_C)))
-vpath %.cpp $(SRC_VPATH)
-vpath %.c $(SRC_VPATH)
+ifneq ($(STATIC_MODULES),)
+# One executable: every usable module's own sources join the program (registered at start-up by EPUBR_MODULE_ENTRY); the
+# helpers modules share with the program are already in it; the module-side shims are only for separately built modules.
+STATIC_OWN_CPP := $(sort $(foreach m,$(OS_MODS),$(mod_$(m)_CPP)))
+STATIC_SHARE := $(sort $(foreach m,$(OS_MODS),$(mod_$(m)_SHARE)))
+HOST_CPP := $(sort $(HOST_CPP) $(STATIC_OWN_CPP) $(filter-out $(MODSRC)/common/module_support.cpp $(MODSRC)/common/log_shim.cpp,$(filter %.cpp,$(STATIC_SHARE))))
+HOST_C := $(sort $(HOST_C) $(filter %.c,$(STATIC_SHARE)) $(foreach m,$(OS_MODS),$(mod_$(m)_C)))
+endif
 
+# A rule for one object. $(1) object folder, $(2) source, $(3) extra flags.
+define CXX_OBJ
+$(1)/$(basename $(notdir $(2))).o: $(2) | $(1)
+	@$$(info Compiling C++ $$< ...)
+	$$(CXX) $$(CXXFLAGS) $(3) $$(INCLUDES) -c "$$<" -o "$$@"
+endef
+define C_OBJ
+$(1)/$(basename $(notdir $(2))).o: $(2) | $(1)
+	@$$(info Compiling C $$< ...)
+	$$(CC) $$(CFLAGS) $(3) $$(INCLUDES) -c "$$<" -o "$$@"
+endef
+# the same file name twice in one object folder would silently clash
+check_unique = $(if $(filter-out $(words $(sort $(notdir $(1)))),$(words $(notdir $(1)))),$(error Two source files have the same name in one build: $(1)))
+
+HOST_OBJS := $(addprefix $(OBJ_DIR)/,$(notdir $(HOST_CPP:.cpp=.o) $(HOST_C:.c=.o)))
+$(call check_unique,$(HOST_CPP) $(HOST_C))
 # Embed the Windows icon in the executable for Windows Explorer.
 ifeq ($(PLATFORM),Windows)
     RESOURCE_OBJECT := $(OBJ_DIR)/epubr_icon.o
     HOST_OBJS += $(RESOURCE_OBJECT)
 endif
-
-MOD_FILES := $(if $(STATIC_MODULES),,$(foreach m,$(MODS),$(MOD_DIR)/epubr_$(m)$(MODEXT)))
 
 define newline
 
@@ -205,7 +245,7 @@ else
     RMLEX_CMD = rm -f "lib/$(PLATFORM)/liblexbor$(LIBSUF).a"
 endif
 
-.PHONY: all build debug release run clean clean-output help info debug-run purge lexbor sqlite mods test
+.PHONY: print-modules all build debug release run clean clean-output help info debug-run purge lexbor sqlite mods mods-copy exe-copy test build-info
 
 # ========================
 # Targets
@@ -213,22 +253,21 @@ endif
 # ========================
 all: build
 
-build: build-info exe-copy $(MOD_FILES)
+build: build-info exe-copy $(if $(STATIC_MODULES),,mods-copy)
 
-mods: $(MOD_FILES)
+mods: mods-copy
 
-debug:
-	@$(MAKE) MODE=debug build
+# debug / release only choose the mode (see "Build mode default" above)
+debug: build
 
-release:
-	@$(MAKE) MODE=release build
+release: build
 
 run: build
 	@$(info )
 	@$(info Running $(TARGET)...)
 	@$(RUN_CMD)
 
-debug-run: debug
+debug-run: build
 	@$(info )
 	@$(info Running debug $(TARGET)...)
 	@$(RUN_CMD)
@@ -241,6 +280,10 @@ info:
 	@$(info C++ Standard: $(CXX_STD))
 	@$(info Warning Flags: $(WARNING_FLAGS))
 	@$(info ============================)
+
+# The modules a normal build produces (one line): the release scripts use this list, so adding a module folder is enough.
+print-modules:
+	@$(info $(MODS))
 
 build-info:
 	@$(info )
@@ -269,7 +312,7 @@ else
 endif
 LEX_OBJ_DIR := $(OBJ_BASE_DIR)/$(PLATFORM)/lexbor$(LIBSUF)
 LEX_LIB := lib/$(PLATFORM)/liblexbor$(LIBSUF).a
-LEX_CFLAGS := -std=gnu11 -O2 -DNDEBUG -DLEXBOR_STATIC -w $(PIC) -I"$(CURDIR)/$(LEX_DIR)" -I"$(CURDIR)/$(LEX_DIR)/lexbor/ports/$(LEX_PORT)"
+LEX_CFLAGS := -std=gnu11 -O2 -DNDEBUG -DLEXBOR_STATIC -w $(PIC) -MMD -MP -I"$(CURDIR)/$(LEX_DIR)" -I"$(CURDIR)/$(LEX_DIR)/lexbor/ports/$(LEX_PORT)"
 LEX_OBJS := $(foreach s,$(LEX_SRC),$(LEX_OBJ_DIR)/$(subst /,_,$(basename $(s))).o)
 
 define LEX_RULE
@@ -280,6 +323,10 @@ $(foreach s,$(LEX_SRC),$(eval $(call LEX_RULE,$(s))))
 
 $(LEX_OBJ_DIR):
 	@$(call MKDIR_FN,$(LEX_OBJ_DIR))
+
+# -MMD -MP wrote a .d file next to every object: a changed lexbor header rebuilds exactly the objects that include it
+# (and, through them, the archive). Without .d files yet (a clean tree) everything is built anyway.
+-include $(wildcard $(LEX_OBJ_DIR)/*.d)
 
 # one short ar call per object keeps every command line short (Windows has a tight limit)
 $(LEX_LIB): $(LEX_OBJS)
@@ -340,18 +387,11 @@ else
 	@cp -f "$(EXE_BUILT)" "$(TARGET)"
 endif
 
-$(OBJ_DIR)/%.o: %.c | $(OBJ_DIR)
-	@$(info Compiling C $< ...)
-	$(CC) $(CFLAGS) $(INCLUDES) -c "$<" -o "$@"
-
-$(OBJ_DIR)/%.o: %.cpp | $(OBJ_DIR)
-	@$(info Compiling C++ $< ...)
-	$(CXX) $(CXXFLAGS) $(INCLUDES) -c "$<" -o "$@"
-
-# In a single-executable build the modules' entry points get their built-in names.
-ifneq ($(STATIC_MODULES),)
-$(addprefix $(OBJ_DIR)/,$(notdir $(MOD_STATIC_SRC:.cpp=.o))): CXXFLAGS += -DEPUBR_STATIC_MODULE
-endif
+# One rule per source file (so two folders may hold a file of the same name without any search-path guessing).
+$(foreach f,$(filter-out $(STATIC_OWN_CPP),$(HOST_CPP)),$(eval $(call CXX_OBJ,$(OBJ_DIR),$(f),)))
+$(foreach f,$(HOST_C),$(eval $(call C_OBJ,$(OBJ_DIR),$(f),)))
+# In a single-executable build the modules' own sources get EPUBR_STATIC_MODULE: their entry points register themselves.
+$(foreach f,$(STATIC_OWN_CPP),$(eval $(call CXX_OBJ,$(OBJ_DIR),$(f),-DEPUBR_STATIC_MODULE -I"$(CURDIR)/$(patsubst %/,%,$(dir $(f)))")))
 
 ifeq ($(PLATFORM),Windows)
 $(RESOURCE_OBJECT): assets/epubr_icon.rc assets/epubr.ico | $(OBJ_DIR)
@@ -362,40 +402,76 @@ endif
 $(OBJ_DIR):
 	@$(MKDIR_CMD)
 
--include $(wildcard $(OBJ_DIR)/*.d) $(wildcard $(OBJ_DIR)/m_*/*.d)
+-include $(wildcard $(OBJ_DIR)/*.d)
 
 # ========================
 # The modules (shared libraries in modules/)
 # ========================
+# Built in $(OBJ_DIR)/mods (one folder per mode, like the program) and copied into modules/ on every build, so a debug and a
+# release build never leave each other's libraries behind.
+MODS_BUILT_DIR := $(OBJ_DIR)/mods
+$(MODS_BUILT_DIR):
+	@$(call MKDIR_FN,$(MODS_BUILT_DIR))
+
+# $(1) = module name. Each module has its own object folder, so helpers shared by several modules are compiled once per module.
+define MODULE_RULES
+M_$(1)_DIR := $(OBJ_DIR)/m_$(1)
+M_$(1)_SHARE_CPP := $$(sort $(MOD_BASE) $$(filter %.cpp,$$(mod_$(1)_SHARE)))
+M_$(1)_SHARE_C := $$(sort $$(filter %.c,$$(mod_$(1)_SHARE)))
+M_$(1)_ALL := $$(mod_$(1)_CPP) $$(M_$(1)_SHARE_CPP) $$(mod_$(1)_C) $$(M_$(1)_SHARE_C)
+$$(call check_unique,$$(M_$(1)_ALL))
+M_$(1)_OBJS := $$(addprefix $$(M_$(1)_DIR)/,$$(addsuffix .o,$$(basename $$(notdir $$(M_$(1)_ALL)))))
+M_$(1)_INC := $$(foreach d,$$(sort $$(patsubst %/,%,$$(dir $$(mod_$(1)_CPP) $$(mod_$(1)_C)))),-I"$$(CURDIR)/$$(d)")
+M_$(1)_LIBFLAGS := $$(foreach l,$$(mod_$(1)_LIBS),$$(if $$(filter lexbor,$$(l)),$$(LEXLIB),$$(if $$(filter sqlite,$$(l)),$$(SQLLIB),$$(l))))
+M_$(1)_LIBDEPS := $$(if $$(filter lexbor,$$(mod_$(1)_LIBS)),$$(LEX_LIB)) $$(if $$(filter sqlite,$$(mod_$(1)_LIBS)),$$(SQL_LIB))
+$$(M_$(1)_DIR):
+	@$$(call MKDIR_FN,$$(M_$(1)_DIR))
+$$(foreach f,$$(mod_$(1)_CPP),$$(eval $$(call CXX_OBJ,$$(M_$(1)_DIR),$$(f),$$(MOD_FLAGS) $$(M_$(1)_INC))))
+$$(foreach f,$$(M_$(1)_SHARE_CPP),$$(eval $$(call CXX_OBJ,$$(M_$(1)_DIR),$$(f),$$(MOD_FLAGS))))
+$$(foreach f,$$(mod_$(1)_C) $$(M_$(1)_SHARE_C),$$(eval $$(call C_OBJ,$$(M_$(1)_DIR),$$(f),$$(PIC) -fvisibility=hidden)))
+$(MODS_BUILT_DIR)/epubr_$(1)$(MODEXT): $$(M_$(1)_OBJS) $$(M_$(1)_LIBDEPS) | $(MODS_BUILT_DIR)
+	@$$(info Linking module $(1) ...)
+	$$(CXX) -shared $(if $(filter Windows,$(PLATFORM)),-static,-static-libstdc++ -static-libgcc) $$(M_$(1)_OBJS) $$(LIBDIRS) $$(M_$(1)_LIBFLAGS) -o "$$@"
+-include $$(wildcard $$(M_$(1)_DIR)/*.d)
+endef
+ifeq ($(STATIC_MODULES),)
+$(foreach m,$(OS_MODS),$(eval $(call MODULE_RULES,$(m))))
+endif
+
+MODS_BUILT := $(foreach m,$(MODS),$(MODS_BUILT_DIR)/epubr_$(m)$(MODEXT))
 $(MOD_DIR):
 	@$(call MKDIR_FN,$(MOD_DIR))
 
-# $(1) = module name. Each module has its own object folder (shared helpers are compiled once per module).
-define MODULE_RULES
-M_$(1)_DIR := $(OBJ_DIR)/m_$(1)
-M_$(1)_CPP := $(mod_$(1)_SRC) $(mod_$(1)_SHARE)
-M_$(1)_OBJS := $$(addprefix $$(M_$(1)_DIR)/,$$(notdir $$(M_$(1)_CPP:.cpp=.o))) $$(addprefix $$(M_$(1)_DIR)/,$$(notdir $$(mod_$(1)_CSRC:.c=.o)))
-$$(M_$(1)_DIR):
-	@$$(call MKDIR_FN,$$(M_$(1)_DIR))
-$$(M_$(1)_DIR)/%.o: %.cpp | $$(M_$(1)_DIR)
-	@$$(info Compiling C++ $$< for module $(1) ...)
-	$$(CXX) $$(CXXFLAGS) $$(MOD_FLAGS) $$(INCLUDES) -I"$$(CURDIR)/modules_src/$(1)" -c "$$<" -o "$$@"
-$$(M_$(1)_DIR)/%.o: %.c | $$(M_$(1)_DIR)
-	@$$(info Compiling C $$< for module $(1) ...)
-	$$(CC) $$(CFLAGS) $$(PIC) -fvisibility=hidden $$(INCLUDES) -c "$$<" -o "$$@"
-$(MOD_DIR)/epubr_$(1)$(MODEXT): $$(M_$(1)_OBJS) $(if $(findstring lexbor,$(mod_$(1)_LIBS)),$(LEX_LIB)) $(if $(findstring sqlite,$(mod_$(1)_LIBS)),$(SQL_LIB)) | $(MOD_DIR)
-	@$$(info Linking module $(1) ...)
-	$$(CXX) -shared $(if $(filter Windows,$(PLATFORM)),-static,-static-libstdc++ -static-libgcc) $$(M_$(1)_OBJS) $$(LIBDIRS) $(mod_$(1)_LIBS) -o "$$@"
-endef
-ifeq ($(STATIC_MODULES),)
-vpath %.cpp $(sort $(dir $(foreach m,$(MODS) platform_null,$(mod_$(m)_SRC) $(mod_$(m)_SHARE))))
-vpath %.c $(sort $(dir $(foreach m,$(MODS),$(mod_$(m)_CSRC))))
-$(foreach m,$(MODS),$(eval $(call MODULE_RULES,$(m))))
+# copy every default module into modules/ (always, so the folder matches this build)
+mods-copy: $(MODS_BUILT) | $(MOD_DIR)
+ifeq ($(PLATFORM),Windows)
+	$(foreach f,$(MODS_BUILT),@copy /y "$(subst /,\,$(f))" "$(MOD_DIR)" >nul$(newline))
+else
+	@cp -f $(MODS_BUILT) "$(MOD_DIR)/"
 endif
 
-# the test platform module (never part of a normal build): make modules/epubr_platform_null$(MODEXT)
-mod_platform_null_SHARE :=
-$(eval $(call MODULE_RULES,platform_null))
+# a module that is not part of a normal build, on request: make modules/epubr_platform_null.so
+$(MOD_DIR)/epubr_%$(MODEXT): $(MODS_BUILT_DIR)/epubr_%$(MODEXT) | $(MOD_DIR)
+ifeq ($(PLATFORM),Windows)
+	@copy /y "$(subst /,\,$<)" "$(subst /,\,$@)" >nul
+else
+	@cp -f "$<" "$@"
+endif
+
+# ========================
+# Tests (Linux): the single-executable configuration is built here (nothing stale: ordinary dependency tracking), then
+# tests/v14/run.sh links the test programs against those objects, runs them, and builds the shared-library program for
+# the loader tests. A failing test makes make fail.
+# ========================
+ifeq ($(PLATFORM),Linux)
+test: $(HOST_OBJS) $(LEX_LIB) $(SQL_LIB)
+	@$(info )
+	@$(info Running the tests (single executable, modules built in)...)
+	+@EPUBR_OBJ="$(CURDIR)/$(OBJ_DIR)" MODE=$(MODE) bash tests/v14/run.sh
+else
+test:
+	$(error make test runs the Linux test scripts (tests/v14/run.sh); use Linux, WSL or a container)
+endif
 
 # ========================
 # Cleanup
@@ -436,8 +512,9 @@ ifeq ($(PLATFORM),Windows)
 	@if exist "$(TARGET_BASE).exe" del /q "$(TARGET_BASE).exe"
 	@if exist "$(TARGET_BASE)" del /q "$(TARGET_BASE)"
 	@if exist "$(MOD_DIR)" rmdir /s /q "$(MOD_DIR)"
+	@if exist "$(DIST_DIR)" rmdir /s /q "$(DIST_DIR)"
 else
-	@rm -rf "$(OBJ_BASE_DIR)" "$(MOD_DIR)"
+	@rm -rf "$(OBJ_BASE_DIR)" "$(MOD_DIR)" "$(DIST_DIR)"
 	@rm -f "$(TARGET_BASE)"
 	@rm -f "$(TARGET_BASE).exe"
 endif
@@ -450,11 +527,11 @@ help:
 	@$(info   make debug           - Build in debug mode (-Og -g -D_DEBUG))
 	@$(info   make run             - Build and run (release mode))
 	@$(info   make debug-run       - Build and run (debug mode))
-	@$(info   make clean           - Remove current platform objects + exe)
+	@$(info   make clean           - Remove current platform objects, exe and modules/ (not dist/))
 	@$(info   make clean-output    - Remove only OS executable)
-	@$(info   make purge           - Remove all objects and all executables)
+	@$(info   make purge           - Remove all objects, executables, modules/ and dist/ (the release packages))
 	@$(info   make STATIC_MODULES=1 - One single executable with the modules built in (tests, debugging))
-	@$(info   make test            - Build the single-executable variant and run the unit tests)
+	@$(info   make test            - Build the single-executable variant, run all tests (Linux); fails if one fails)
 	@$(info   make info            - Show build configuration)
 	@$(info )
 	@$(info Configurable flags (set to true/false):)

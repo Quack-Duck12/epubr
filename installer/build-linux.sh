@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Linux counterpart of installer/build.ps1. Run it on Linux from anywhere:
 #
-#   ./installer/build-linux.sh [-v 14.3.1] [--skip-compile] [--no-portable] [--no-deb] [--no-appimage] [-j N]
+#   ./installer/build-linux.sh [-v 1.2.3] [--skip-compile] [--no-portable] [--no-deb] [--no-appimage] [-j N]
 #
 # Builds epubr in release mode and creates, next to the Windows files in dist/:
 #   dist/epubr-<version>-linux-x64.deb             Debian / Ubuntu / Mint package
@@ -13,7 +13,7 @@
 # The staging folder is a hidden temporary one and is removed, so dist/ holds only release files.
 set -euo pipefail
 
-VERSION="14.3.1"
+VERSION=""   # default: the version in include/epubr/version.h
 SKIP_COMPILE=0
 NO_PORTABLE=0
 NO_DEB=0
@@ -33,13 +33,18 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# One source of truth for the version: include/epubr/version.h. -v overrides it for one build.
+if [ -z "$VERSION" ]; then
+    VERSION="$(sed -n 's/^#define EPUBR_VERSION "\(.*\)"$/\1/p' "$ROOT/include/epubr/version.h")"
+    [ -n "$VERSION" ] || { echo "Could not read EPUBR_VERSION from include/epubr/version.h." >&2; exit 1; }
+fi
 # Same rule as build.ps1 (the MSI needs three numeric parts), so both platforms use one version.
 if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "Invalid version '$VERSION'. Use a three-part numeric version such as 1.0.0 or 1.2.3." >&2
     exit 1
 fi
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="$ROOT/dist"
 STAGE="$DIST/.stage-linux/epubr"
 EXE="$ROOT/epubr"
@@ -51,8 +56,6 @@ APPDIR="$DIST/.stage-linux/AppDir"
 APPIMAGE_PATH="$DIST/epubr-$VERSION-linux-x64.AppImage"
 
 cd "$ROOT"
-# The program loads these from the modules folder next to the executable; a release without one of them cannot start.
-REQUIRED_MODULES="platform_linux store_sqlite format_epub layout_basic search_ecosia search_wiktionary"
 
 if [ "$SKIP_COMPILE" -eq 0 ]; then
     command -v make >/dev/null 2>&1 || { echo "GNU Make was not found. Install make and g++ (build-essential)." >&2; exit 1; }
@@ -65,6 +68,11 @@ if [ "$SKIP_COMPILE" -eq 0 ]; then
     make -j"$JOBS" MODE=release build
 fi
 [ -f "$EXE" ] || { echo "Expected executable not found: $EXE" >&2; exit 1; }
+# The modules of a normal build, asked of the makefile (it finds every folder in modules_src), so a new module is packaged
+# without editing this script. The program loads them from the modules folder next to the executable; a release without
+# one of them cannot start, so a missing library stops the build.
+REQUIRED_MODULES="$(make -s -C "$ROOT" print-modules)"
+[ -n "$REQUIRED_MODULES" ] || { echo "The makefile reported no modules (make print-modules)." >&2; exit 1; }
 for m in $REQUIRED_MODULES; do
     [ -f "$ROOT/modules/epubr_$m.so" ] || { echo "Module not found: modules/epubr_$m.so. Run make (it builds the modules too) or omit --skip-compile." >&2; exit 1; }
 done

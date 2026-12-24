@@ -14,3 +14,5 @@ epubr.exe
 
 # the modules (epubr_<name>.dll / .so) that make builds next to the program
 /modules/
+
+tmp/

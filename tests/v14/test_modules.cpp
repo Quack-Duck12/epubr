@@ -8,6 +8,7 @@
 #include "chapter_flat.h"
 #include "db.h"
 #include "epub.h"
+#include "locations.h"
 #include "log.h"
 #include "modules.h"
 #include "pathutil.h"
@@ -54,9 +55,13 @@ int main(int argc, char** argv) {
     CHECK(plat::localTm(0).tm_hour == 12);
 
     printf("[3] search modules\n");
-    const EpubrSearchApi *eco = nullptr, *wik = nullptr;
-    for (auto s : modules::searchProviders()) { if (!strcmp(s->id, "ecosia")) eco = s; if (!strcmp(s->id, "wiktionary")) wik = s; }
-    CHECK(eco && wik);
+    const EpubrSearchApi *eco = nullptr, *wik = nullptr, *goo = nullptr;
+    for (auto s : modules::searchProviders()) { if (!strcmp(s->id, "ecosia")) eco = s; if (!strcmp(s->id, "wiktionary")) wik = s; if (!strcmp(s->id, "google")) goo = s; }
+    CHECK(eco && wik && goo);       // all three search folders under modules_src/ were found and built in
+    if (goo) {
+        CHECK(url(goo, "serendipity") == "https://www.google.com/search?q=define+serendipity");   // one "define", not two
+        CHECK(url(goo, "one two three four five") == "https://www.google.com/search?q=one+two+three+four+five");
+    }
     if (eco && wik) {
         CHECK(url(eco, "serendipity") == "https://www.ecosia.org/search?q=define+serendipity");
         CHECK(url(eco, "one two three four") == "https://www.ecosia.org/search?q=define+one+two+three+four");
@@ -174,6 +179,31 @@ int main(int argc, char** argv) {
             modules::layout()->free_layout(l);
         }
         CHECK(modules::layout()->layout(nullptr, &p, &m) == nullptr);
+    }
+
+    printf("[7] where files are looked for (the program's folder first, then per-user, then system)\n");
+    {
+        std::string base = "/tmp/epubr-loc-test";
+        fs::remove_all(base);
+        fs::create_directories(base + "/ovr/themes");
+        fs::create_directories(base + "/xdg/epubr/themes");
+        setenv("EPUBR_RESOURCE_DIR", (base + "/ovr").c_str(), 1);
+        setenv("XDG_DATA_HOME", (base + "/xdg").c_str(), 1);
+        auto d = loc::resourceDirs("themes");
+        CHECK(d.size() >= 2);
+        if (d.size() >= 2) {
+            CHECK(d[0].origin == "override" && d[0].path == base + "/ovr/themes");
+            size_t user = d.size(), last_local = 0;
+            for (size_t i = 0; i < d.size(); ++i) { if (d[i].origin == "user") user = i; if (d[i].origin == "local") last_local = i; }
+            CHECK(user < d.size() && d[user].path == base + "/xdg/epubr/themes");
+            CHECK(last_local < user);                                    // anything beside the program beats the per-user install
+        }
+        CHECK(loc::resourceDirs("no-such-folder").empty());              // only folders that exist are returned
+        setenv("EPUBR_MODULE_DIR", (base + "/mods").c_str(), 1);
+        auto m = loc::moduleDirs();
+        CHECK(m.size() >= 3 && m[0].origin == "override" && m[1].origin == "local" && m[2].origin == "user");
+        CHECK(m.back().origin == "system");
+        unsetenv("EPUBR_RESOURCE_DIR"); unsetenv("EPUBR_MODULE_DIR");
     }
 
     printf(fails ? "%d FAILED\n" : "all module tests passed\n", fails);

@@ -16,7 +16,7 @@ const EpubrSearchApi API = {sizeof(EpubrSearchApi), "wiktionary", "Wiktionary (d
 const EpubrModuleInfo INFO = {sizeof(EpubrModuleInfo), EPUBR_ABI_MAJOR, EPUBR_ABI_MINOR, 1, "search_wiktionary", EPUBR_KIND_SEARCH, EPUBR_VERSION, &API, nullptr};
 }  // namespace
 
-extern "C" EPUBR_EXPORT const EpubrModuleInfo* EPUBR_ENTRY(search_wiktionary)(const EpubrHostApi* host) {
+EPUBR_MODULE_ENTRY(search_wiktionary)(const EpubrHostApi* host) {
     epubr_module_init(host);
     return &INFO;
 }

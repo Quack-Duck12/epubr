@@ -3,20 +3,24 @@
 # Usage: .\installer\build.ps1 [-Version 1.2.3] [-SkipCompile] [-NoPortableZip]
 [CmdletBinding()]
 param(
-    [string]$Version = '14.3.1',
+    [string]$Version = '',   # default: the version in include\epubr\version.h
     [switch]$SkipCompile,
     [switch]$NoPortableZip
 )
 
 $ErrorActionPreference = 'Stop'
 $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$VersionHeader = Join-Path $ProjectRoot 'include\epubr\version.h'
+# One source of truth for the version: include\epubr\version.h. -Version overrides it for one build.
+if (-not $Version) {
+    $hv = [regex]::Match((Get-Content $VersionHeader -Raw), '#define EPUBR_VERSION "([^"]+)"')
+    if (-not $hv.Success) { throw "Could not read EPUBR_VERSION from $VersionHeader." }
+    $Version = $hv.Groups[1].Value
+}
 $DistRoot = Join-Path $ProjectRoot 'dist'
 $StageDir = Join-Path $DistRoot 'epubr'
 $ExePath = Join-Path $ProjectRoot 'epubr.exe'
 $ModulesDir = Join-Path $ProjectRoot 'modules'
-$VersionHeader = Join-Path $ProjectRoot 'include\epubr\version.h'
-# The program loads these from the modules folder next to epubr.exe; a release without one of them cannot start.
-$RequiredModules = @('platform_win', 'store_sqlite', 'format_epub', 'layout_basic', 'search_ecosia', 'search_wiktionary')
 $WxsPath = Join-Path $PSScriptRoot 'Package.wxs'
 $MsiPath = Join-Path $DistRoot "epubr-$Version-windows-x64.msi"
 
@@ -46,11 +50,11 @@ if (-not $SkipCompile -and $VersionHeaderText -ne $VersionHeaderOriginal) {
     [System.IO.File]::WriteAllText($VersionHeader, $VersionHeaderText)
 }
 
-if (-not $SkipCompile) {
-    $make = Get-Command 'mingw32-make' -ErrorAction SilentlyContinue
-    if (-not $make) { $make = Get-Command 'make' -ErrorAction SilentlyContinue }
-    if (-not $make) { throw 'GNU Make was not found. Install MinGW/MSYS2 make and ensure it is on PATH.' }
+$make = Get-Command 'mingw32-make' -ErrorAction SilentlyContinue
+if (-not $make) { $make = Get-Command 'make' -ErrorAction SilentlyContinue }
+if (-not $make) { throw 'GNU Make was not found. Install MinGW/MSYS2 make and ensure it is on PATH.' }
 
+if (-not $SkipCompile) {
     Push-Location $ProjectRoot
     try {
         & $make.Source 'MODE=release' 'build'
@@ -66,6 +70,14 @@ if (-not (Test-Path $ExePath -PathType Leaf)) {
     throw "Expected executable not found: $ExePath"
 }
 
+# The modules of a normal build, asked of the makefile (it finds every folder in modules_src), so a new module is packaged
+# without editing this script. The program loads them from the modules folder next to epubr.exe; a release without one
+# cannot start, so a missing library stops the build.
+Push-Location $ProjectRoot
+try { $RequiredModules = @((& $make.Source '-s' 'print-modules') -split '\s+' | Where-Object { $_ }) }
+finally { Pop-Location }
+if ($RequiredModules.Count -eq 0) { throw 'The makefile reported no modules (make print-modules).' }
+
 if (Test-Path $StageDir) { Remove-Item $StageDir -Recurse -Force }
 New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 Copy-Item $ExePath (Join-Path $StageDir 'epubr.exe')
@@ -78,6 +90,20 @@ foreach ($m in $RequiredModules) {
     if (-not (Test-Path $dll -PathType Leaf)) { throw "Module not found: $dll. Run make (it builds the modules too) or omit -SkipCompile." }
     Copy-Item $dll $StageModules
 }
+# The MSI's Modules component group is generated from the staged modules: one component per library.
+$ModuleComponents = ($RequiredModules | ForEach-Object {
+    "      <Component Id=`"Module_$_`" Guid=`"*`"><File Source=`"dist\epubr\modules\epubr_$_.dll`" KeyPath=`"yes`" /></Component>"
+}) -join "`n"
+$ModulesWxsText = @"
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <ComponentGroup Id="Modules" Directory="MODULESFOLDER">
+$ModuleComponents
+    </ComponentGroup>
+  </Fragment>
+</Wix>
+"@
 Copy-Item (Join-Path $ProjectRoot 'LICENSE') $StageDir
 Copy-Item (Join-Path $ProjectRoot 'LICENSE-miniz') $StageDir
 Copy-Item (Join-Path $ProjectRoot 'LICENSE-tinycthread') $StageDir
@@ -120,13 +146,15 @@ $WxsText = [regex]::Replace(
 )
 $TempWxs = Join-Path $PSScriptRoot '.Package.generated.wxs'
 Set-Content -Path $TempWxs -Value $WxsText -Encoding utf8
+$TempModulesWxs = Join-Path $PSScriptRoot '.Modules.generated.wxs'
+Set-Content -Path $TempModulesWxs -Value $ModulesWxsText -Encoding utf8
 try {
     # WiX resolves Source/SourceFile paths relative to its working directory.
     # Run it from the project root so Package.wxs can reference:
     #   assets\epubr.ico, epubr.exe, and dist\epubr\LICENSE files.
     Push-Location $ProjectRoot
     try {
-        $WixArgs = @('build', $TempWxs, '-ext', 'WixToolset.UI.wixext', '-o', $MsiPath)
+        $WixArgs = @('build', $TempWxs, $TempModulesWxs, '-ext', 'WixToolset.UI.wixext', '-o', $MsiPath)
         & wix @WixArgs
         $WixExitCode = $LASTEXITCODE
     }
@@ -137,6 +165,7 @@ try {
 }
 finally {
     if (Test-Path $TempWxs) { Remove-Item $TempWxs -Force }
+    if (Test-Path $TempModulesWxs) { Remove-Item $TempModulesWxs -Force }
 }
 
 if (-not $NoPortableZip) {

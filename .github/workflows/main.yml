@@ -1,7 +1,7 @@
 name: Build and Release
 
 on:
-  # Runs when you push a tag that starts with "v", e.g. v14.3.1
+  # Runs when you push a tag that starts with "v", e.g. v14.5.1
   push:
     tags:
       - "v*"
@@ -10,11 +10,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to create/update (e.g. v14.3.1)"
+        description: "Release tag to create/update (e.g. v14.5.1)"
         required: true
 
 env:
-  # The tag as typed, e.g. v1, V1.2 or v14.3.1 (the release keeps this name).
+  # The tag as typed, e.g. v1, V1.2 or v14.5.1 (the release keeps this name).
   TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
 jobs:

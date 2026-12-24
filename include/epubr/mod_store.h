@@ -77,6 +77,8 @@ typedef struct EpubrStoreApi {
     size_t (*explain_hash_lookup)(char* out, size_t cap);
 } EpubrStoreApi;
 
+#define EPUBR_STORE_API_MIN_SIZE EPUBR_FIELD_END(EpubrStoreApi, explain_hash_lookup)
+
 #ifdef __cplusplus
 }
 #endif

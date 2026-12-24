@@ -1,8 +1,9 @@
-# epubr modules
+# epubr modules (reference)
 
 epubr is a small program that loads **modules** at start: shared libraries (`epubr_<name>.dll` on Windows,
 `epubr_<name>.so` on Linux) in a `modules` folder next to the program. Each module covers one job behind a small C
-interface, so a job can be changed, tested or ported without touching the rest.
+interface, so a job can be changed, tested or ported without touching the rest. The long, step-by-step guide (how it
+works, how to build, how to write a module) is on the wiki page **Modules**; this file is the reference kept with the code.
 
 ```
 epubr(.exe)                              the program: window, drawing, fonts, screens, input
@@ -11,44 +12,65 @@ modules/
   epubr_store_sqlite                     the library database (SQLite)
   epubr_format_epub                      opens EPUB books, turns chapters into blocks (lexbor, miniz)
   epubr_layout_basic                     blocks to positioned lines
-  epubr_search_ecosia                    "Search online": builds the address (a word becomes "define <word>")
-  epubr_search_wiktionary                "Search online" with the Wiktionary dictionary
+  epubr_search_ecosia / _google / _wiktionary    "Search online": build the address for a word or phrase
 ```
 
-`epubr --modules-info` lists what was loaded (kind, name, version, build, path). The same text goes to the log.
+`epubr --modules-info` lists what was loaded (kind, name, version, build, path and where it was found). The same text goes
+to the log.
 
-## What the program needs
+## Where the program looks (modules and bundled resources)
 
-Required: one **platform**, one **store**, one **layout** and at least one **format** module. Without one of them the
-program shows a message naming the missing kind and the folder it looked in, and exits. **Search** modules are optional:
-with none, Search online says so. A module that cannot be used (damaged file, built for another interface version, a
-second module of a single-instance kind) is skipped and the reason is logged; the program starts without it.
+The order is the same on every platform and the first folder that has a file wins:
 
-Modules are looked for only in `modules/` next to the program (found from the program's own path, never the current
-folder or PATH). On Windows the DLL search is restricted to the application and system folders.
+| # | Origin | Modules | Themes, fonts |
+|---|---|---|---|
+| 1 | `override` | `EPUBR_MODULE_DIR` | `EPUBR_RESOURCE_DIR/<themes or fonts>` |
+| 2 | `local` | `modules/` next to the program | `themes/`, `fonts/`, `assets/...` next to the program, or in the source tree |
+| 3 | `user` | `%LOCALAPPDATA%\epubr\modules`, `$XDG_DATA_HOME/epubr/modules` or `~/.local/share/epubr/modules` | the same folder with `themes`, `fonts` |
+| 4 | `system` | `%ProgramFiles%\epubr\modules`, `/usr/local/share/epubr/modules`, `/usr/share/epubr/modules` | the same folders |
+
+So a development build never silently picks up an older installed copy, while a program started without its files beside it
+still finds an installed one. Details:
+
+* A module is identified by its file name (`epubr_store_sqlite.so`). If several folders hold one, the first wins and the later
+  copies are reported as "shadowed" in the log and as `note:` lines in `--modules-info`.
+* A module found in the `user` or `system` folder must have been built for exactly the same program version (the build
+  string in its descriptor) or it is refused and logged. Files in the `local` and `override` folders are trusted (a
+  development build) but a version difference is logged.
+* Themes and fonts that **you** put in your settings folder (`%APPDATA%\epubr\themes`, `~/.config/epubr/themes`, likewise
+  `fonts`) always win over the bundled ones, as before; the four tiers above only decide which *bundled* copy is used.
+* A folder is only used if it is a real folder; only regular files named `epubr_<name>.<dll|so>` are considered, and every
+  one is checked (below) before it is used.
 
 **Your own modules.** Search and format modules may also live in `<settings folder>/modules` (`%APPDATA%\epubr\modules`,
 `~/.config/epubr/modules`). That folder is ignored until you create an empty file `allow_user_modules` next to it (or set
 `EPUBR_USER_MODULES=1`), because a module is native code with full access to your files. Platform, store and layout modules
 are never accepted from there.
 
-Environment variables for development: `EPUBR_MODULE_DIR` (use another folder), `EPUBR_PLATFORM=null` (use the test
-platform module, `make modules/epubr_platform_null.so`).
+Other environment variables for development: `EPUBR_PLATFORM=null` (use the test platform module, `make
+modules/epubr_platform_null.so`).
+
+## What the program needs
+
+Required: one **platform**, one **store**, one **layout** and at least one **format** module. If one is missing the program
+shows a message listing the folders it searched and exits (after shutting down what it had already loaded). **Search**
+modules are optional: with none, Search online says so. A module that cannot be used (damaged file, wrong interface
+version, malformed tables, a second module of a single-instance kind) is skipped and the reason is logged; the program starts
+without it.
 
 ## The interface (include/epubr/)
 
 | Header | Content |
 |---|---|
-| `abi.h` | Entry point, `EpubrModuleInfo`, `EpubrHostApi` (what the program gives a module), version, export macros |
+| `abi.h` | Entry point, `EpubrModuleInfo`, `EpubrHostApi` (what the program gives a module), version, `EPUBR_MODULE_ENTRY`, size helpers |
 | `mod_platform.h` | dialogs, open URL, path and file primitives, folders, time, crash handler |
 | `mod_store.h` | the library database: books, bookmarks, ignored files, settings, transactions |
 | `mod_format.h` | open a book; metadata, contents, chapters as blocks of runs; fonts; the flat chapter model |
 | `mod_layout.h` | chapter to words and lines; text is measured through callbacks into the program |
 | `mod_search.h` | build the web address for a search term |
 
-Every module exports one function, `epubr_module_entry(const EpubrHostApi*)`, and returns a descriptor with its name,
-kind, interface version (`abi_major` must match the program's; `abi_minor` only ever adds fields at the end of structs) and
-a table of function pointers. Rules for everything that crosses the boundary:
+Every module defines one entry function with `EPUBR_MODULE_ENTRY(<name>)(const EpubrHostApi* host)` and returns a descriptor
+with its name, kind, interface version and a table of function pointers. Rules for everything that crosses the boundary:
 
 * plain C types only: fixed-width integers, floats, UTF-8 NUL-terminated strings, pointers to such structs, handles;
 * memory is released by whoever allocated it (a module that returns a buffer also exports the function that frees it);
@@ -57,27 +79,63 @@ a table of function pointers. Rules for everything that crosses the boundary:
   may be used from several threads at once as long as each thread has its own book);
 * modules never link raylib and never touch the window: they ask the program (`EpubrHostApi`, the measure callbacks).
 
-The program keeps its own C++ interfaces (`db.h`, `epub.h`, `layout.h`, `dialog.h`, `pathutil.h`). `host/modules/*_adapter.cpp`
-implement them over the module tables, so the screens never see the C structs.
+### What the loader checks before it uses a module
+
+1. the file is a regular file named `epubr_<name>.<ext>` and exports `epubr_module_entry`;
+2. the descriptor is at least `EPUBR_MODULE_INFO_MIN_SIZE` bytes (`struct_size` first) and `abi_major` equals the program's;
+3. name, kind and table pointer are present; the name is unused; for single-instance kinds the kind is unused;
+4. the function table is at least the 1.0 size of its kind (`EPUBR_<KIND>_API_MIN_SIZE`) and every required function pointer
+   is set; strings the table promises (id, label, extensions, os name) are set;
+5. outside the local folder the build string equals the program's.
+
+A newer minor version only **appends** fields. The program reads an optional field only if the table advertises it
+(`EPUBR_HAS_FIELD(table, Type, field)`); an older module simply lacks it. Nothing is called on a module that failed a check.
+
+### Lifecycle
+
+`entry` is called once, with the `EpubrHostApi`. If the descriptor passes the checks the module is *registered*: the
+platform first, then the rest in file-name order (static builds: name order), then user modules. At exit (and when start-up
+stops half-way, and for `--modules-info`/`--help`) the program calls `shutdown` of every registered module **once, in reverse
+order of registration**. A refused module is never shut down, and neither is one whose descriptor is too small to hold the
+`shutdown` field. A `shutdown` function must not call back into the program.
 
 ## Building
 
     make                      the program and every module (modules/ next to the program)
     make STATIC_MODULES=1     one single executable with the modules built in (tests, debugging)
-    make modules/epubr_platform_null.so    the test platform module
+    make test                 build the single-executable configuration and run the tests (Linux)
+    make print-modules        the modules a normal build makes (what the release scripts package)
+    make modules/epubr_platform_null.so    the test platform module (.dll on Windows)
 
-Linux modules link `libstdc++` and `libgcc` statically (they do not depend on the system's C++ library version) and are
-built position independent (`lib/Linux/liblexbor_pic.a`, `libsqlite3_pic.a`). Windows modules and the program link their runtime
-statically (`-static`), so a Windows install needs no extra runtime DLLs beyond what Windows itself provides. Only
-`epubr_module_entry` is exported from a module (`-fvisibility=hidden`).
+**Adding a module = adding a folder.** Every folder directly under `modules_src/` that contains `.cpp` or `.c` files (at any
+depth) is a module (`modules_src/common` holds helpers and is not one). It is found, compiled and linked into
+`modules/epubr_<folder>.dll|.so`; nothing in the `makefile`, the loader, the release scripts or the MSI lists it. Every
+module also gets `modules_src/common/{module_support,log_shim,log_op}.cpp`. Optionally a `module.mk` in the folder (a makefile
+fragment) can set:
 
-Each module has its sources and the helpers it shares with the program listed at the top of the `makefile`
-(`mod_<name>_SRC`, `_SHARE`, `_CSRC`, `_LIBS`). `include/epubr/version.h` holds the version compiled into the program and
-every module; the release scripts write it from their version option.
+| Variable | Meaning |
+|---|---|
+| `MOD_SHARE` | extra source files compiled into this module, paths from the project root (helpers from `modules_src/common` or `src/core`, `.c` files too) |
+| `MOD_LIBS` | libraries: the words `lexbor` and `sqlite`, or linker flags such as `-lshell32` |
+| `MOD_OS` | platforms it is for (`Windows Linux macOS`); default all |
+| `MOD_DEFAULT` | `no` = not part of a normal build (build it by name) |
+
+In a `STATIC_MODULES=1` build the module sources join the program and `EPUBR_MODULE_ENTRY` registers each module at start-up,
+so no table has to be kept. Source file names must be unique within one build (the makefile stops with an error if not).
+
+Linux modules link `libstdc++` and `libgcc` statically and are built position independent (`lib/Linux/liblexbor_pic.a`,
+`libsqlite3_pic.a`, built on the first `make`). Windows modules and the program link their runtime statically (`-static`), so
+an install needs no extra runtime DLLs. Only `epubr_module_entry` is exported (`-fvisibility=hidden`). Every object remembers the
+headers it used (`-MMD -MP`), also for lexbor, so editing a header rebuilds what depends on it. Release and debug builds have
+their own object folders; the program and the modules are copied next to each other from the folder of the last build.
+
+`include/epubr/version.h` is the single source of the version: the program, every module, the MSI and the release scripts take
+it from there (`-Version`/`-v` of the scripts override it for one build and restore the file afterwards).
 
 ## Writing a module
 
-The smallest module is a search provider (`modules_src/search_ecosia/search_ecosia.cpp`):
+The smallest module is a search provider (`modules_src/search_ecosia/search_ecosia.cpp`); see the wiki page **Modules** for a
+walk-through of each kind. Create `modules_src/search_example/search_example.cpp`:
 
 ```cpp
 #include "../common/strout.h"
@@ -94,45 +152,39 @@ const EpubrModuleInfo INFO = {sizeof(EpubrModuleInfo), EPUBR_ABI_MAJOR, EPUBR_AB
                               "search_example", EPUBR_KIND_SEARCH, EPUBR_VERSION, &API, nullptr};
 }
 
-extern "C" EPUBR_EXPORT const EpubrModuleInfo* EPUBR_ENTRY(search_example)(const EpubrHostApi* host) {
+EPUBR_MODULE_ENTRY(search_example)(const EpubrHostApi* host) {
     epubr_module_init(host);
     return &INFO;
 }
 ```
 
-To add it to the build: add `search_example` to `MODS` and its `mod_search_example_SRC` / `_SHARE` lines in the `makefile`
-(copy the Ecosia lines), add its entry to the table at the top of `host/modules/loader.cpp` (used by `STATIC_MODULES=1`), add a
-`<Component>` for it in `installer/Package.wxs` and its name to `RequiredModules` in `installer/build.ps1` and
-`REQUIRED_MODULES` in `installer/build-linux.sh`. A module that is not required (a search site) can instead simply be copied
-into the user's modules folder (see above).
-
-A new book format (`format_*`) implements `EpubrFormatApi`: `open`, `info` (title, authors, spine, contents), `read`,
-`load_chapter` (returns the chapter as flat blocks of runs, see `mod_format.h`) and the free functions. The program picks the
-module whose `extensions` match the file name.
+Run `make` and `epubr --modules-info`; the new module is built, listed, tested by `make test` (the module tests check every
+search folder) and packaged by the release scripts.
 
 ## Source map
 
-    host/main.cpp               start-up and the main loop
-    host/app/                   application state (app.h) and the screens: home, reader, panels, library, input
-    host/ui/                    widgets, text fields, the right-click menu and "search online"
-    host/core/                  log, paths, hashing, fonts, covers, page counts, text editing
-    host/gfx/                   font atlas, shapes, display scale (the raylib users)
-    host/modules/               the loader and the adapters over the module tables
-    include/                    headers of the program; include/epubr/ the module interface
-    modules_src/<name>/         the modules; modules_src/common/ holds what several of them share
-    third_party/                raylib headers, lexbor, SQLite, miniz, stb, tinycthread, picosha2
+    src/main.cpp               start-up and the main loop
+    src/app/                   application state (app.h) and the screens: home, reader, panels, library, input
+    src/ui/                    widgets, text fields, the right-click menu and "search online"
+    src/core/                  log, paths, hashing, fonts, covers, page counts, text editing
+    src/gfx/                   font atlas, shapes, display scale (the raylib users)
+    src/modules/               the loader, the folder lookup (locations.cpp) and the adapters over the module tables
+    include/                   headers of the program; include/epubr/ the module interface
+    modules_src/<name>/        the modules; modules_src/common/ holds what several of them share
+    third_party/               raylib headers, lexbor, SQLite, miniz, stb, tinycthread, picosha2
 
 ## Tests
 
-`tests/v14/run.sh` builds every module into one test program (module sources with `-DEPUBR_STATIC_MODULE`) and runs the unit
-tests, including `test_modules.cpp` (descriptors, the null platform, search addresses, the store, the format and layout
-modules through their C interfaces), then `test_loader.sh`, which runs the real program against copies of the real `modules/`
-folder with modules missing, damaged, built for another interface version and placed in the user folder.
+`make test` builds every module into one test program (static configuration) and runs `tests/v14/run.sh`: the version check,
+text editing, covers, the core tests, `test_modules.cpp` (descriptors, the null platform, every search module, the store, the
+format and layout modules through their C interfaces, the folder order), `test_loader.sh` (the real shared-library program against
+copies of the real `modules/` folder with modules missing, damaged, too small, built for another version, shadowed, in the user
+folder, and the shutdown order) and rendering. `SAN=address` / `SAN=thread` run it under a sanitizer.
 `tests/fonts/run.sh` exercises embedded fonts through the format and layout modules.
 
 ## Porting to another operating system
 
 Write `modules_src/platform_<os>/platform_<os>.cpp` implementing `EpubrPlatformApi` (copy `platform_linux.cpp` and replace
-what differs: dialogs, opening a link, the settings and font folders, the crash handler), add it to the makefile's
-`PLATFORM_MODULE` choice and to the loader's name table. Nothing else in the program contains operating-system code,
-except the loader itself (loading a library needs the OS before the platform module exists).
+what differs: dialogs, opening a link, the settings and font folders, the crash handler) and a `module.mk` with `MOD_OS := <OS>`.
+Nothing else in the program contains operating-system code, except `src/modules/loader.cpp` and `locations.cpp` (finding the
+installation needs the OS before the platform module exists).

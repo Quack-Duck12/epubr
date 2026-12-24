@@ -15,6 +15,8 @@ typedef struct EpubrSearchApi {
     size_t (*build_url)(const char* term, char* out, size_t cap);
 } EpubrSearchApi;
 
+#define EPUBR_SEARCH_API_MIN_SIZE EPUBR_FIELD_END(EpubrSearchApi, build_url)
+
 #ifdef __cplusplus
 }
 #endif

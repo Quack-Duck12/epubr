@@ -117,6 +117,8 @@ typedef struct EpubrFormatApi {
     void (*free_bytes)(EpubrBytes* b);
 } EpubrFormatApi;
 
+#define EPUBR_FORMAT_API_MIN_SIZE EPUBR_FIELD_END(EpubrFormatApi, free_bytes)
+
 #ifdef __cplusplus
 }
 #endif

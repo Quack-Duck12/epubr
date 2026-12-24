@@ -1,5 +1,6 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "font.h"
+#include "locations.h"
 #include "pathutil.h"
 #include "xml.h"
 #include "rlgl.h"
@@ -59,13 +60,12 @@ bool Fonts::init(std::string& err) {
     SetTextureFilter(tex, TEXTURE_FILTER_POINT);
     for (int i = 0; i < 256; ++i) lut[i] = (unsigned char)(std::pow(i / 255.0, 0.8) * 255.0 + 0.5);
 
-    std::string base = pu::exeDir(); if (!base.empty()) base += "/";
     std::string win = "C:/Windows/Fonts/";
     if (const char* w = getenv("WINDIR")) { win = w; for (auto& c : win) if (c == '\\') c = '/'; win += "/Fonts/"; }
 
     std::vector<Set> serif, sans;
     { std::string ef = pu::getenvUtf8("EPUBR_FONT"); if (!ef.empty()) serif.push_back({ef, "", "", ""}); }
-    add(serif, base + "fonts/", "serif-regular.ttf", "serif-bold.ttf", "serif-italic.ttf", "serif-bolditalic.ttf");
+    for (auto& d : loc::resourceDirs("fonts")) add(serif, d.path + "/", "serif-regular.ttf", "serif-bold.ttf", "serif-italic.ttf", "serif-bolditalic.ttf");   // next to the program, per-user, system
     add(serif, win, "georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf");
     add(serif, win, "times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf");
     add(serif, "/usr/share/fonts/truetype/liberation/", "LiberationSerif-Regular.ttf", "LiberationSerif-Bold.ttf", "LiberationSerif-Italic.ttf", "LiberationSerif-BoldItalic.ttf");
@@ -78,7 +78,7 @@ bool Fonts::init(std::string& err) {
     add(serif, "/usr/share/fonts/truetype/noto/", "NotoSerif-Regular.ttf", "NotoSerif-Bold.ttf", "NotoSerif-Italic.ttf", "NotoSerif-BoldItalic.ttf");
     add(serif, "/System/Library/Fonts/Supplemental/", "Georgia.ttf", "Georgia Bold.ttf", "Georgia Italic.ttf", "Georgia Bold Italic.ttf");
 
-    add(sans, base + "fonts/", "sans-regular.ttf", "sans-bold.ttf", "sans-italic.ttf", "sans-bolditalic.ttf");
+    for (auto& d : loc::resourceDirs("fonts")) add(sans, d.path + "/", "sans-regular.ttf", "sans-bold.ttf", "sans-italic.ttf", "sans-bolditalic.ttf");
     add(sans, win, "segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf");
     add(sans, win, "arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf");
     add(sans, "/usr/share/fonts/truetype/liberation/", "LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf", "LiberationSans-Italic.ttf", "LiberationSans-BoldItalic.ttf");

@@ -3,11 +3,16 @@
 # Needs Linux, Python 3 + Pillow, a C++17 compiler; rendering also needs Xvfb and libGL.
 # The unit tests run with every module built in (one program, no files to find); the loader test then checks the real
 # modules folder that `make` produced. Set SKIP_RENDER=1 to omit rendering, SAN=address|thread to enable sanitizers,
-# REBUILD=1 to recompile everything, or EXTRA_LIBDIR to add a library path. Objects are cached in /tmp.
+# REBUILD=1 to recompile everything, or EXTRA_LIBDIR to add a library path.
+# `make test` runs this with EPUBR_OBJ pointing at the objects it just built (single-executable configuration, ordinary
+# dependency tracking); run on its own, the script compiles what it needs into /tmp (sources newer than their object).
 set -e
 cd "$(dirname "$0")"
 python3 make_fixtures.py >/dev/null
 P=$(cd ../..; pwd)
+echo "== version (one source of truth)"
+bash check_version.sh "$P"
+[ -n "$SAN" ] && unset EPUBR_OBJ   # sanitizer runs need their own instrumented objects
 OBJ=/tmp/epubr-v14-obj${SAN:+-$SAN}; mkdir -p "$OBJ"
 # ThreadSanitizer does not know glibc's C11 thrd_create, so for SAN=thread the pthread-based emulation in tinycthread is used
 TSAN_DEF=""; [ "$SAN" = thread ] && TSAN_DEF="-DTTHREAD_NO_SYSTEM_THREADS"
@@ -16,6 +21,11 @@ FLAGS="-std=c++17 -O1 -pthread -DLEXBOR_STATIC -DMINIZ_NO_ARCHIVE_WRITING_APIS -
 objs() {
     local extra=$1; shift
     for f in "$@"; do
+        if [ -n "$EPUBR_OBJ" ]; then   # `make test`: use the object make built
+            local mo=$EPUBR_OBJ/$(basename "${f%.*}").o
+            [ -f "$mo" ] || { echo "missing object $mo (run make test)" >&2; exit 2; }
+            echo "$mo"; continue
+        fi
         local o=$OBJ/$(basename "${f%.*}").o
         if [ -n "$REBUILD" ] || [ ! -f "$o" ] || [ "$f" -nt "$o" ]; then
             case $f in
@@ -26,13 +36,13 @@ objs() {
         echo "$o"
     done
 }
-H=$P/host; M=$P/modules_src
+H=$P/src; M=$P/modules_src
 BASE=$(objs "" $H/core/log.cpp $H/core/pathutil.cpp $H/core/platform_util.cpp $H/core/hash.cpp $H/core/fontlib.cpp $H/core/imgdecode.cpp $H/core/libhash.cpp $H/core/pages.cpp $H/core/covers.cpp \
-    $H/modules/loader.cpp $H/modules/platform_adapter.cpp $H/modules/store_adapter.cpp $H/modules/format_adapter.cpp \
+    $H/modules/loader.cpp $H/modules/locations.cpp $H/modules/platform_adapter.cpp $H/modules/store_adapter.cpp $H/modules/format_adapter.cpp \
     $M/common/bookpath.cpp $M/common/chapter_flat.cpp $M/common/library_util.cpp $M/common/log_op.cpp $P/third_party/miniz/miniz.c $P/third_party/tinycthread/tinycthread.c)
-MODS=$(objs "-DEPUBR_STATIC_MODULE" $M/platform_linux/platform_linux.cpp $M/platform_null/platform_null.cpp $M/store_sqlite/store_module.cpp $M/store_sqlite/db.cpp \
-    $M/format_epub/format_module.cpp $M/format_epub/epub.cpp $M/format_epub/doc.cpp $M/layout_basic/layout.cpp $M/layout_basic/layout_module.cpp \
-    $M/search_ecosia/search_ecosia.cpp $M/search_wiktionary/search_wiktionary.cpp)
+# every module folder under modules_src/ (what the makefile discovers), minus the Windows-only one: nothing to list by hand
+MODFILES=$(find "$M" -mindepth 2 -name '*.cpp' -not -path "$M/common/*" -not -path "$M/platform_win/*" | sort)
+MODS=$(objs "-DEPUBR_STATIC_MODULE" $MODFILES)
 LIBS="-L$P/lib/Linux -llexbor_pic -lsqlite3_pic -lpthread -ldl"
 export EPUBR_PLATFORM=${EPUBR_PLATFORM:-linux}
 
@@ -41,7 +51,7 @@ python3 make_cover_fixtures.py /tmp/epubr-cover-fixtures >/dev/null
 g++ $FLAGS test_covers.cpp $BASE $MODS $LIBS ${SAN:+-fsanitize=$SAN} -o /tmp/epubr-v14-covers
 /tmp/epubr-v14-covers /tmp/epubr-cover-fixtures
 echo "== textedit (caret, selection, word moves, undo)"
-g++ $FLAGS test_textedit.cpp $P/host/core/textedit.cpp -o /tmp/epubr-v14-textedit
+g++ $FLAGS test_textedit.cpp $P/src/core/textedit.cpp -o /tmp/epubr-v14-textedit
 /tmp/epubr-v14-textedit
 echo "== core"
 # Core tests do not create a window and can run when SKIP_RENDER is set.
@@ -50,7 +60,9 @@ g++ $FLAGS test_core.cpp $BASE $MODS $LIBS ${SAN:+-fsanitize=$SAN} -o /tmp/epubr
 echo "== modules (descriptors, null platform, search, store, format, layout)"
 g++ $FLAGS test_modules.cpp $BASE $MODS $LIBS ${SAN:+-fsanitize=$SAN} -o /tmp/epubr-v14-modules
 /tmp/epubr-v14-modules "$PWD/epubs"
-echo "== loader (the shared-library modules that make built)"
+echo "== loader (the shared-library program and modules, built now with make)"
+# The loader test needs the real shared-library build: make it (incremental) so it can never be stale.
+make -s -C "$P" MODE=release STATIC_MODULES= build >/dev/null
 bash test_loader.sh "$P"
 if [ -z "$SKIP_RENDER" ]; then
   # Rendering creates a real raylib context inside a virtual X server.

@@ -1,5 +1,5 @@
 // Shared state, types and declarations of the epubr application (host). The definitions live in
-// host/app/*.cpp and host/ui/*.cpp, one file per area.
+// src/app/*.cpp and src/ui/*.cpp, one file per area.
 #pragma once
 #include <algorithm>
 #include <cctype>

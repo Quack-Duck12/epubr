@@ -1,5 +1,5 @@
 // The log functions for a separately built module: everything goes to the program through the HostApi. In a static
-// build the real log (host/core/log.cpp) is used and this file is not compiled.
+// build the real log (src/core/log.cpp) is used and this file is not compiled.
 #include "log.h"
 
 #include <cstring>
