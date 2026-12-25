@@ -74,10 +74,12 @@ std::vector<Dir> moduleDirs() {
     std::vector<Dir> out;
     add(out, env("EPUBR_MODULE_DIR"), "override");
     std::string e = exeDir();
+    // each install has two folders: the program folder (core libraries) and its modules/ (optional ones)
+    add(out, e.empty() ? std::string(".") : e, "local");
     add(out, e.empty() ? std::string("modules") : e + "/modules", "local");
     std::string u = userDataDir();
-    if (!u.empty()) add(out, u + "/modules", "user");
-    for (auto& s : systemDirs()) add(out, s + "/modules", "system");
+    if (!u.empty()) { add(out, u, "user"); add(out, u + "/modules", "user"); }
+    for (auto& s : systemDirs()) { add(out, s, "system"); add(out, s + "/modules", "system"); }
     return out;
 }
 

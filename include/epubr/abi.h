@@ -1,4 +1,4 @@
-/* epubr module ABI (C, version 1.0).
+/* epubr module ABI (C, version 1.1).
  *
  * A module is a shared library (epubr_<name>.dll on Windows, epubr_<name>.so on Linux) in the "modules" folder next to
  * the program, or the same sources linked into the program (EPUBR_STATIC_MODULE). It exports one function,
@@ -22,7 +22,7 @@ extern "C" {
 #endif
 
 #define EPUBR_ABI_MAJOR 1u
-#define EPUBR_ABI_MINOR 0u
+#define EPUBR_ABI_MINOR 1u
 
 /* Size-aware access. Every struct a module hands over begins with its own size. A newer minor version only appends fields,
  * so a field may be read only if the advertised size covers it: EPUBR_HAS_FIELD(p, Type, field). The EPUBR_*_MIN_SIZE
@@ -67,6 +67,14 @@ typedef struct EpubrHostApi {
     const struct EpubrPlatformApi* platform;                        /* NULL while the platform module itself is loading */
 } EpubrHostApi;
 
+/* Another module this one needs. versions are module_version numbers; 0 = no limit. */
+#define EPUBR_DEP_OPTIONAL 1u
+typedef struct EpubrModuleDep {
+    const char* name;      /* "store_sqlite" */
+    uint32_t flags;        /* EPUBR_DEP_* */
+    uint32_t min_version, max_version;
+} EpubrModuleDep;
+
 /* What a module returns from its entry function. */
 typedef struct EpubrModuleInfo {
     uint32_t struct_size;
@@ -77,6 +85,11 @@ typedef struct EpubrModuleInfo {
     const char* build;     /* the application version the module was built with */
     const void* api;       /* the vtable of this kind; it begins with its own struct_size */
     void (*shutdown)(void);
+    /* 1.1 */
+    int (*init)(void);              /* 0 = ready. Called once, after every module it depends on. */
+    int (*shutdown_checked)(void);  /* 0 = clean; used instead of shutdown when set */
+    const EpubrModuleDep* deps;
+    uint32_t n_deps;
 } EpubrModuleInfo;
 
 typedef const EpubrModuleInfo* (*EpubrEntryFn)(const EpubrHostApi* host);

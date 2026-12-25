@@ -17,13 +17,20 @@ struct Info {
     bool userFolder = false;    // came from the user's own modules folder (settings folder)
     std::string origin;         // "override", "local", "user", "system" (where it was found), "plugins" (user plug-in folder), "built in"
     const EpubrModuleInfo* info = nullptr;
+    std::string trust;           // "shipped", "external" ... ("" for a built-in one)
+    int (*shutdownChecked)(void) = nullptr;
     void (*shutdownFn)(void) = nullptr;   // only set when the descriptor's advertised size covers the field
 };
 
 // Stage 1 loads the platform module (needed before the log can be opened); stage 2 loads everything else.
 // Both return false with a text for the user when a required module is missing or unusable.
 bool loadPlatform(std::string& fatal);
-bool loadRest(std::string& fatal);
+// interactive = false (--modules-info, --help): modules that need approval are reported and not loaded, no dialog is shown.
+// false with an empty `fatal`: the user chose Exit at the module warning (exitRequested()).
+bool loadRest(std::string& fatal, bool interactive = true);
+bool exitRequested();
+// Records files of a modules folder as shipped with this version (used by the build and the release scripts).
+bool writeManifest(const std::string& dir, const std::vector<std::string>& files, std::string& err);
 // Calls the shutdown function of every accepted module, once, in the reverse order of acceptance (so a module is shut
 // down before the modules it was loaded after). A module that was refused is never shut down; calling this again does nothing.
 void shutdown();                 // calls each accepted module's shutdown once, newest first; safe to call again

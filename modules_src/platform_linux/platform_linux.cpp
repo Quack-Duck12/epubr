@@ -11,6 +11,7 @@
 #include <ctime>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "../common/strout.h"
 #include "epubr/mod_platform.h"
@@ -179,13 +180,89 @@ void installCrashHandler(void (*report)(const char*)) {
 #endif
 }
 
+// Runs a dialog tool without a shell, so no text is ever interpreted. -1: it could not be run.
+int runTool(const std::vector<std::string>& args, std::string& out) {
+    int fd[2];
+    if (pipe(fd) != 0) return -1;
+    pid_t p = fork();
+    if (p < 0) { close(fd[0]); close(fd[1]); return -1; }
+    if (p == 0) {
+        dup2(fd[1], 1);
+        close(fd[0]); close(fd[1]);
+        std::vector<char*> v;
+        for (auto& a : args) v.push_back(const_cast<char*>(a.c_str()));
+        v.push_back(nullptr);
+        execvp(v[0], v.data());
+        _exit(127);
+    }
+    close(fd[1]);
+    char b[512];
+    ssize_t n;
+    while ((n = read(fd[0], b, sizeof b)) > 0) out.append(b, (size_t)n);
+    close(fd[0]);
+    int st = 0;
+    if (waitpid(p, &st, 0) != p || !WIFEXITED(st) || WEXITSTATUS(st) == 127) return -1;
+    while (!out.empty() && out.back() == '\n') out.pop_back();
+    return WEXITSTATUS(st);
+}
+
+std::string markup(const std::string& s) {   // zenity reads --text as Pango markup
+    std::string o;
+    for (char c : s) o += c == '&' ? "&amp;" : c == '<' ? "&lt;" : c == '>' ? "&gt;" : std::string(1, c);
+    return o;
+}
+
+int moduleWarning(const EpubrModuleWarning* items, uint32_t n, uint8_t* remove, int* remember) {
+    if (env("DISPLAY").empty() && env("WAYLAND_DISPLAY").empty()) return EPUBR_WARN_UNAVAILABLE;
+    bool zen = haveZenity();
+    if (!zen && !haveKdialog()) return EPUBR_WARN_UNAVAILABLE;
+    std::string text = "epubr found files that are not part of this installation or have changed.\n"
+                       "A module is a program and can do anything you can. Load only modules you trust.\n";
+    for (uint32_t i = 0; i < n; ++i) text += std::string("\n") + items[i].name + ": " + items[i].reason + "\n" + items[i].path + "\nSHA-256 " + items[i].sha256 + "\n";
+    const char* keys[] = {"once", "always", "remove", "exit"};
+    const char* labels[] = {"Load them this time", "Load them and do not ask again", "Remove modules...", "Exit epubr"};
+    std::vector<std::string> a;
+    if (zen) {
+        a = {"zenity", "--list", "--radiolist", "--title=epubr: module warning", "--width=760", "--height=480", "--text=" + markup(text),
+             "--column=", "--column=key", "--column=Action", "--hide-column=2", "--print-column=2"};
+        for (int i = 0; i < 4; ++i) { a.push_back(i == 3 ? "TRUE" : "FALSE"); a.push_back(keys[i]); a.push_back(labels[i]); }
+    } else {
+        a = {"kdialog", "--title", "epubr: module warning", "--menu", text};
+        for (int i = 0; i < 4; ++i) { a.push_back(keys[i]); a.push_back(labels[i]); }
+    }
+    std::string out;
+    int rc = runTool(a, out);
+    if (rc == 1) return EPUBR_WARN_EXIT;              // closed or cancelled
+    if (rc != 0) return EPUBR_WARN_UNAVAILABLE;
+    if (out == "once" || out == "always") { *remember = out == "always"; return EPUBR_WARN_CONTINUE; }
+    if (out != "remove") return EPUBR_WARN_EXIT;
+    if (zen) a = {"zenity", "--list", "--checklist", "--title=Remove modules", "--width=520", "--height=360", "--column=", "--column=Module", "--separator=\n", "--print-column=2"};
+    else a = {"kdialog", "--title", "Remove modules", "--separate-output", "--checklist", "Modules to delete:"};
+    for (uint32_t i = 0; i < n; ++i) {
+        if (zen) { a.push_back("FALSE"); a.push_back(items[i].name); }
+        else { a.push_back(items[i].name); a.push_back(items[i].name); a.push_back("off"); }
+    }
+    out.clear();
+    runTool(a, out);                                  // cancelled: nothing chosen, the warning is shown again
+    std::string chosen = "\n" + out + "\n";
+    for (uint32_t i = 0; i < n; ++i) remove[i] = chosen.find(std::string("\n") + items[i].name + "\n") != std::string::npos;
+    return EPUBR_WARN_REMOVE;
+}
+
+int confirm(const char* title, const char* text) {
+    std::string out;
+    if (haveZenity()) return runTool({"zenity", "--question", "--no-markup", "--default-cancel", std::string("--title=") + title, std::string("--text=") + text}, out) == 0;
+    if (haveKdialog()) return runTool({"kdialog", "--title", title, "--warningyesno", text}, out) == 0;
+    return 0;
+}
+
 const EpubrPlatformApi API = {
     sizeof(EpubrPlatformApi), "Linux/Unix", EPUBR_PLAT_TILDE_HOME | EPUBR_PLAT_SCAN_ROOT_BOOKS,
     pick, confirmMoveBook, openUrl,
     repairPath, pathKey, absolutePath, fopenRead, getenvUtf8, commandLine, exeDir, codePage,
-    configDir, homeDir, systemFontDirs, localTime, installCrashHandler,
+    configDir, homeDir, systemFontDirs, localTime, installCrashHandler, moduleWarning, confirm,
 };
-const EpubrModuleInfo INFO = {sizeof(EpubrModuleInfo), EPUBR_ABI_MAJOR, EPUBR_ABI_MINOR, 1, "platform_linux", EPUBR_KIND_PLATFORM, EPUBR_VERSION, &API, nullptr};
+const EpubrModuleInfo INFO = {sizeof(EpubrModuleInfo), EPUBR_ABI_MAJOR, EPUBR_ABI_MINOR, 1, "platform_linux", EPUBR_KIND_PLATFORM, EPUBR_VERSION, &API, nullptr, nullptr, nullptr, nullptr, 0};
 
 }  // namespace
 

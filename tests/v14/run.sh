@@ -38,7 +38,7 @@ objs() {
 }
 H=$P/src; M=$P/modules_src
 BASE=$(objs "" $H/core/log.cpp $H/core/pathutil.cpp $H/core/platform_util.cpp $H/core/hash.cpp $H/core/fontlib.cpp $H/core/imgdecode.cpp $H/core/libhash.cpp $H/core/pages.cpp $H/core/covers.cpp \
-    $H/modules/loader.cpp $H/modules/locations.cpp $H/modules/platform_adapter.cpp $H/modules/store_adapter.cpp $H/modules/format_adapter.cpp \
+    $H/modules/loader.cpp $H/modules/modpolicy.cpp $H/modules/locations.cpp $H/modules/platform_adapter.cpp $H/modules/store_adapter.cpp $H/modules/format_adapter.cpp \
     $M/common/bookpath.cpp $M/common/chapter_flat.cpp $M/common/library_util.cpp $M/common/log_op.cpp $P/third_party/miniz/miniz.c $P/third_party/tinycthread/tinycthread.c)
 # every module folder under modules_src/ (what the makefile discovers), minus the Windows-only one: nothing to list by hand
 MODFILES=$(find "$M" -mindepth 2 -name '*.cpp' -not -path "$M/common/*" -not -path "$M/platform_win/*" | sort)
@@ -47,9 +47,9 @@ LIBS="-L$P/lib/Linux -llexbor_pic -lsqlite3_pic -lpthread -ldl"
 export EPUBR_PLATFORM=${EPUBR_PLATFORM:-linux}
 
 echo "== covers (background threads; SAN=thread or SAN=address adds a sanitizer)"
-python3 make_cover_fixtures.py /tmp/epubr-cover-fixtures >/dev/null
+python3 make_cover_fixtures.py "$PWD/generated/covers" >/dev/null
 g++ $FLAGS test_covers.cpp $BASE $MODS $LIBS ${SAN:+-fsanitize=$SAN} -o /tmp/epubr-v14-covers
-/tmp/epubr-v14-covers /tmp/epubr-cover-fixtures
+/tmp/epubr-v14-covers "$PWD/generated/covers"
 echo "== textedit (caret, selection, word moves, undo)"
 g++ $FLAGS test_textedit.cpp $P/src/core/textedit.cpp -o /tmp/epubr-v14-textedit
 /tmp/epubr-v14-textedit
@@ -59,10 +59,11 @@ g++ $FLAGS test_core.cpp $BASE $MODS $LIBS ${SAN:+-fsanitize=$SAN} -o /tmp/epubr
 /tmp/epubr-v14-core
 echo "== modules (descriptors, null platform, search, store, format, layout)"
 g++ $FLAGS test_modules.cpp $BASE $MODS $LIBS ${SAN:+-fsanitize=$SAN} -o /tmp/epubr-v14-modules
-/tmp/epubr-v14-modules "$PWD/epubs"
+/tmp/epubr-v14-modules "$PWD/generated/books"
 echo "== loader (the shared-library program and modules, built now with make)"
 # The loader test needs the real shared-library build: make it (incremental) so it can never be stale.
 make -s -C "$P" MODE=release STATIC_MODULES= build >/dev/null
+make -s -C "$P" MODE=release STATIC_MODULES= epubr_platform_null.so >/dev/null
 bash test_loader.sh "$P"
 if [ -z "$SKIP_RENDER" ]; then
   # Rendering creates a real raylib context inside a virtual X server.

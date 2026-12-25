@@ -183,6 +183,7 @@ MOD_SHARE :=
 MOD_LIBS :=
 MOD_OS :=
 MOD_DEFAULT := yes
+MOD_CORE := no
 -include $(MODSRC)/$(1)/module.mk
 mod_$(1)_CPP := $$(sort $$(call rwildcard,$(MODSRC)/$(1),*.cpp))
 mod_$(1)_C := $$(sort $$(call rwildcard,$(MODSRC)/$(1),*.c))
@@ -190,6 +191,7 @@ mod_$(1)_SHARE := $$(MOD_SHARE)
 mod_$(1)_LIBS := $$(MOD_LIBS)
 mod_$(1)_OS := $$(MOD_OS)
 mod_$(1)_DEFAULT := $$(MOD_DEFAULT)
+mod_$(1)_CORE := $$(MOD_CORE)
 endef
 $(foreach m,$(ALL_MODS),$(eval $(call LOAD_MODULE,$(m))))
 
@@ -197,7 +199,7 @@ os_ok = $(if $(mod_$(1)_OS),$(filter $(PLATFORM),$(mod_$(1)_OS)),yes)
 OS_MODS := $(foreach m,$(ALL_MODS),$(if $(call os_ok,$(m)),$(m)))                       # usable on this platform
 MODS := $(foreach m,$(OS_MODS),$(if $(filter yes,$(mod_$(m)_DEFAULT)),$(m)))           # built by default
 
-NO_MODULE_GOALS := clean clean-output purge help info lexbor sqlite
+NO_MODULE_GOALS := print-core clean clean-output purge help info lexbor sqlite
 ifeq ($(strip $(MODS)),)
 ifneq ($(filter-out $(NO_MODULE_GOALS),$(or $(MAKECMDGOALS),all)),)
 $(error No modules found for $(PLATFORM) in $(MODSRC)/. A module is a folder there that contains .cpp files; see docs/MODULES.md)
@@ -245,7 +247,7 @@ else
     RMLEX_CMD = rm -f "lib/$(PLATFORM)/liblexbor$(LIBSUF).a"
 endif
 
-.PHONY: print-modules all build debug release run clean clean-output help info debug-run purge lexbor sqlite mods mods-copy exe-copy test build-info
+.PHONY: print-modules print-core all build debug release run clean clean-output help info debug-run purge lexbor sqlite mods mods-copy exe-copy test build-info
 
 # ========================
 # Targets
@@ -439,24 +441,50 @@ $(foreach m,$(OS_MODS),$(eval $(call MODULE_RULES,$(m))))
 endif
 
 MODS_BUILT := $(foreach m,$(MODS),$(MODS_BUILT_DIR)/epubr_$(m)$(MODEXT))
+# Core libraries (MOD_CORE := yes) go next to the program, optional modules into modules/. Each of the two folders gets an
+# epubr.manifest recording what this build shipped; anything else there needs the user's approval at start.
+CORE_MODS := $(foreach m,$(OS_MODS),$(if $(filter yes,$(mod_$(m)_CORE)),$(m)))
+libs = $(foreach m,$(1),$(MODS_BUILT_DIR)/epubr_$(m)$(MODEXT))
+CORE_BUILT := $(call libs,$(filter $(CORE_MODS),$(MODS)))
+OPT_BUILT := $(call libs,$(filter-out $(CORE_MODS),$(MODS)))
+define WRITE_MANIFESTS
+@"$(CURDIR)/$(TARGET)" --write-module-manifest "." $(foreach m,$(CORE_MODS),epubr_$(m)$(MODEXT))
+@"$(CURDIR)/$(TARGET)" --write-module-manifest "$(MOD_DIR)" $(foreach m,$(filter-out $(CORE_MODS),$(OS_MODS)),epubr_$(m)$(MODEXT))
+endef
+
+print-core:
+	@$(info $(filter $(CORE_MODS),$(MODS)))
+
 $(MOD_DIR):
 	@$(call MKDIR_FN,$(MOD_DIR))
 
-# copy every default module into modules/ (always, so the folder matches this build)
-mods-copy: $(MODS_BUILT) | $(MOD_DIR)
+# copy every default library into place (always, so the folders match this build)
+mods-copy: $(MODS_BUILT) exe-copy | $(MOD_DIR)
 ifeq ($(PLATFORM),Windows)
-	$(foreach f,$(MODS_BUILT),@copy /y "$(subst /,\,$(f))" "$(MOD_DIR)" >nul$(newline))
+	$(foreach f,$(CORE_BUILT),@copy /y "$(subst /,\,$(f))" "." >nul$(newline))
+	$(foreach f,$(OPT_BUILT),@copy /y "$(subst /,\,$(f))" "$(MOD_DIR)" >nul$(newline))
 else
-	@cp -f $(MODS_BUILT) "$(MOD_DIR)/"
+	@cp -f $(CORE_BUILT) .
+	$(if $(OPT_BUILT),@cp -f $(OPT_BUILT) "$(MOD_DIR)/")
 endif
+	$(WRITE_MANIFESTS)
 
-# a module that is not part of a normal build, on request: make modules/epubr_platform_null.so
-$(MOD_DIR)/epubr_%$(MODEXT): $(MODS_BUILT_DIR)/epubr_%$(MODEXT) | $(MOD_DIR)
+# a library that is not part of a normal build, on request: make epubr_platform_null.so (core) or modules/epubr_<name>.so
+epubr_%$(MODEXT): $(MODS_BUILT_DIR)/epubr_%$(MODEXT) | exe-copy
+ifeq ($(PLATFORM),Windows)
+	@copy /y "$(subst /,\,$<)" "$@" >nul
+else
+	@cp -f "$<" "$@"
+endif
+	$(WRITE_MANIFESTS)
+
+$(MOD_DIR)/epubr_%$(MODEXT): $(MODS_BUILT_DIR)/epubr_%$(MODEXT) | $(MOD_DIR) exe-copy
 ifeq ($(PLATFORM),Windows)
 	@copy /y "$(subst /,\,$<)" "$(subst /,\,$@)" >nul
 else
 	@cp -f "$<" "$@"
 endif
+	$(WRITE_MANIFESTS)
 
 # ========================
 # Tests (Linux): the single-executable configuration is built here (nothing stale: ordinary dependency tracking), then
@@ -474,6 +502,15 @@ test:
 endif
 
 # ========================
+# Test data the test scripts generate (books, pictures, covers); removed by clean and purge
+GENERATED_DIRS := tests/v14/generated tests/fonts/generated
+ifeq ($(PLATFORM),Windows)
+    RM_GENERATED = (if exist "tests\v14\generated" rmdir /s /q "tests\v14\generated") & (if exist "tests\fonts\generated" rmdir /s /q "tests\fonts\generated")
+else
+    RM_GENERATED = rm -rf $(GENERATED_DIRS)
+endif
+
+# ========================
 # Cleanup
 #	clean removes this platform's objects and executable; purge removes outputs for all platforms.
 # ========================
@@ -487,11 +524,15 @@ ifeq ($(PLATFORM),Windows)
       )
 	@ if exist "$(TARGET)" del /q /f "$(TARGET)" 2>nul
 	@ if exist "$(MOD_DIR)" rmdir /s /q "$(MOD_DIR)" 2>nul
+	@ del /q epubr_*.dll epubr.manifest 2>nul || ver >nul
+	@ $(RM_GENERATED)
 else
 	@ rm -rf "$(OBJ_BASE_DIR)/$(PLATFORM)" 2>/dev/null
 	@ rmdir "$(OBJ_BASE_DIR)" 2>/dev/null || true
 	@ rm -f "$(TARGET)" 2>/dev/null
 	@ rm -rf "$(MOD_DIR)" 2>/dev/null
+	@ rm -f epubr_*.so epubr.manifest
+	@ $(RM_GENERATED)
 endif
 	@$(info Done.)
 
@@ -513,8 +554,12 @@ ifeq ($(PLATFORM),Windows)
 	@if exist "$(TARGET_BASE)" del /q "$(TARGET_BASE)"
 	@if exist "$(MOD_DIR)" rmdir /s /q "$(MOD_DIR)"
 	@if exist "$(DIST_DIR)" rmdir /s /q "$(DIST_DIR)"
+	@del /q epubr_*.dll epubr.manifest 2>nul || ver >nul
+	@$(RM_GENERATED)
 else
 	@rm -rf "$(OBJ_BASE_DIR)" "$(MOD_DIR)" "$(DIST_DIR)"
+	@rm -f epubr_*.so epubr_*.dll epubr.manifest
+	@$(RM_GENERATED)
 	@rm -f "$(TARGET_BASE)"
 	@rm -f "$(TARGET_BASE).exe"
 endif
@@ -527,7 +572,7 @@ help:
 	@$(info   make debug           - Build in debug mode (-Og -g -D_DEBUG))
 	@$(info   make run             - Build and run (release mode))
 	@$(info   make debug-run       - Build and run (debug mode))
-	@$(info   make clean           - Remove current platform objects, exe and modules/ (not dist/))
+	@$(info   make clean           - Remove this platform's build output and generated test data (not dist/))
 	@$(info   make clean-output    - Remove only OS executable)
 	@$(info   make purge           - Remove all objects, executables, modules/ and dist/ (the release packages))
 	@$(info   make STATIC_MODULES=1 - One single executable with the modules built in (tests, debugging))

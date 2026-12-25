@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Build EPUB and image fixtures for the V14 regression tests.
 
-EPUBs cover font restoration and identity edge cases; pics/ contains valid,
+EPUBs cover font restoration and identity edge cases; generated/pictures/ contains valid,
 truncated, and malformed images with reference RGBA output for decoder tests.
 The bundled Comic Relief fonts stand in for otherwise unrelated test faces.
 """
 import zipfile, hashlib, os, binascii, re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "epubs"); os.makedirs(OUT, exist_ok=True)
+OUT = os.path.join(HERE, "generated", "books"); os.makedirs(OUT, exist_ok=True)   # removed by make clean
 F1 = open(os.path.join(HERE, "../../assets/fonts/ComicRelief-Regular.ttf"), "rb").read()   # stands in for CinzelRegular
 F2 = open(os.path.join(HERE, "../../assets/fonts/ComicRelief-Bold.ttf"), "rb").read()      # stands in for YoungSerifRegular
 
@@ -70,36 +70,36 @@ def build(name, *, idents, unique_attr, enc, fonts, css, page_css=PAGE_CSS, font
 
 UUID = "urn:uuid:4b235bc0-4d8d-452f-a1ab-f8689fe6584e"
 # 1. like The Alpha's Pen Pal: Adobe fonts, the unique-identifier names the SECOND dc:identifier, the CSS uses both fonts
-build("alpha-like", idents=[(None, "MOBI-ASIN:B0TEST"), ("uuid_id", UUID), (None, "calibre:99")], unique_attr="uuid_id",
+build("fonts-adobe-obfuscated", idents=[(None, "MOBI-ASIN:B0TEST"), ("uuid_id", UUID), (None, "calibre:99")], unique_attr="uuid_id",
       enc=[("fonts/00001.ttf", ALG_ADOBE), ("fonts/00002.ttf", ALG_ADOBE)],
       fonts={"fonts/00001.ttf": adobe(F1, UUID), "fonts/00002.ttf": adobe(F2, UUID)}, css=USE_CSS)
 # 2. the same book as it really is: fonts load fine but no rule names them
-build("alpha-unused", idents=[(None, "MOBI-ASIN:B0TEST"), ("uuid_id", UUID)], unique_attr="uuid_id",
+build("fonts-embedded-but-unused", idents=[(None, "MOBI-ASIN:B0TEST"), ("uuid_id", UUID)], unique_attr="uuid_id",
       enc=[("fonts/00001.ttf", ALG_ADOBE), ("fonts/00002.ttf", ALG_ADOBE)],
       fonts={"fonts/00001.ttf": adobe(F1, UUID), "fonts/00002.ttf": adobe(F2, UUID)}, css=NOUSE_CSS)
 # 3. IDPF obfuscation, identifier with surrounding white space
 IDP = "urn:isbn:978-1-23456-789-7 \n "
-build("idpf", idents=[("bid", IDP)], unique_attr="bid", enc=[("fonts/00001.ttf", ALG_IDPF), ("fonts/00002.ttf", ALG_IDPF)],
+build("fonts-idpf-obfuscated", idents=[("bid", IDP)], unique_attr="bid", enc=[("fonts/00001.ttf", ALG_IDPF), ("fonts/00002.ttf", ALG_IDPF)],
       fonts={"fonts/00001.ttf": idpf(F1, IDP), "fonts/00002.ttf": idpf(F2, IDP)}, css=USE_CSS)
 # 4. IDPF with a unique-identifier that is NOT the first identifier (the key must come from the named one)
-build("idpf-second-id", idents=[("other", "urn:uuid:11111111-2222-4333-8444-555555555555"), ("real", "urn:uuid:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")], unique_attr="real",
+build("fonts-idpf-second-identifier", idents=[("other", "urn:uuid:11111111-2222-4333-8444-555555555555"), ("real", "urn:uuid:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")], unique_attr="real",
       enc=[("fonts/00001.ttf", ALG_IDPF), ("fonts/00002.ttf", ALG_IDPF)],
       fonts={"fonts/00001.ttf": idpf(F1, "urn:uuid:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"), "fonts/00002.ttf": idpf(F2, "urn:uuid:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")}, css=USE_CSS)
 # 5. unique-identifier names an id that does not exist: other identifiers are tried, and it must be reported
-build("wrong-unique-id", idents=[("x", "calibre:1"), ("y", UUID)], unique_attr="nothere",
+build("fonts-unique-identifier-not-found", idents=[("x", "calibre:1"), ("y", UUID)], unique_attr="nothere",
       enc=[("fonts/00001.ttf", ALG_ADOBE), ("fonts/00002.ttf", ALG_ADOBE)],
       fonts={"fonts/00001.ttf": adobe(F1, UUID), "fonts/00002.ttf": adobe(F2, UUID)}, css=USE_CSS)
 # 6. the identifier is wrong for the key: nothing restores the font
-build("bad-key", idents=[("uuid_id", "urn:uuid:99999999-9999-4999-8999-999999999999")], unique_attr="uuid_id",
+build("fonts-wrong-key", idents=[("uuid_id", "urn:uuid:99999999-9999-4999-8999-999999999999")], unique_attr="uuid_id",
       enc=[("fonts/00001.ttf", ALG_ADOBE), ("fonts/00002.ttf", ALG_ADOBE)],
       fonts={"fonts/00001.ttf": adobe(F1, UUID), "fonts/00002.ttf": adobe(F2, UUID)}, css=USE_CSS)
 # 7. DRM-style algorithm: must be refused, not mangled
-build("drm", idents=[("uuid_id", UUID)], unique_attr="uuid_id", enc=[("fonts/00001.ttf", ALG_DRM), ("fonts/00002.ttf", ALG_DRM)],
+build("fonts-drm-encrypted", idents=[("uuid_id", UUID)], unique_attr="uuid_id", enc=[("fonts/00001.ttf", ALG_DRM), ("fonts/00002.ttf", ALG_DRM)],
       fonts={"fonts/00001.ttf": F1, "fonts/00002.ttf": F2}, css=USE_CSS)
 # 8. the stylesheet names a font file that is not in the book
-build("missing-font", idents=[("uuid_id", UUID)], unique_attr="uuid_id", enc=None, fonts={"fonts/00002.ttf": F2}, css=USE_CSS)
+build("fonts-file-missing", idents=[("uuid_id", UUID)], unique_attr="uuid_id", enc=None, fonts={"fonts/00002.ttf": F2}, css=USE_CSS)
 # 9. encryption.xml spells the path in another letter case than the archive
-build("case-mismatch", idents=[("uuid_id", UUID)], unique_attr="uuid_id", enc=[("Fonts/00001.ttf", ALG_ADOBE), ("fonts/00002.ttf", ALG_ADOBE)],
+build("fonts-path-case-mismatch", idents=[("uuid_id", UUID)], unique_attr="uuid_id", enc=[("Fonts/00001.ttf", ALG_ADOBE), ("fonts/00002.ttf", ALG_ADOBE)],
       fonts={"fonts/00001.ttf": adobe(F1, UUID), "fonts/00002.ttf": adobe(F2, UUID)}, css=USE_CSS)
 print("fixtures written to", OUT, sorted(os.listdir(OUT)))
 
@@ -107,7 +107,7 @@ print("fixtures written to", OUT, sorted(os.listdir(OUT)))
 # ---------------------------------------------------------------- pictures for the image decoder tests
 import struct, zlib
 from PIL import Image, ImageDraw
-PICS = os.path.join(HERE, "pics"); os.makedirs(PICS, exist_ok=True)
+PICS = os.path.join(HERE, "generated", "pictures"); os.makedirs(PICS, exist_ok=True)
 im = Image.new("RGB", (240, 160))
 dr = ImageDraw.Draw(im)
 for y in range(160):

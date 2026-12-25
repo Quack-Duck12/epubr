@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build embedded-font EPUB fixtures. Output: ./epubs/*.epub.
+"""Build embedded-font EPUB fixtures. Output: ./generated/*.epub.
 
 Requires fontTools and the FreeFont, ADF and GFS Baskerville fixture fonts at
 the paths below; fixtures cover resolution, formats, obfuscation and fallbacks.
@@ -12,7 +12,7 @@ GIL = "/usr/share/fonts/truetype/adf/"
 BASK = "/usr/share/fonts/truetype/baskerville/GFSBaskerville.otf"
 def rd(p): return open(p, "rb").read()
 
-OUT = "epubs"; os.makedirs(OUT, exist_ok=True)
+OUT = "generated"; os.makedirs(OUT, exist_ok=True)
 
 TEXT = "The quick brown fox jumps over the lazy dog 0123456789. Sphinx of black quartz, judge my vow."
 def para(cls, label, extra=""):
@@ -57,14 +57,14 @@ def font_item(i, href, mt="font/ttf"): return f'<item id="{i}" href="{href}" med
 CSSLINK = '<link rel="stylesheet" type="text/css" href="../Styles/style.css"/>'
 
 # ---- 1. no embedded fonts
-build("t1-nofonts",
+build("no-embedded-fonts",
       {"Text/ch1.xhtml": xhtml("No fonts", para("p", "Plain") + styled("p", "Plain"), CSSLINK),
        "Styles/style.css": "body{margin:0} p{margin:0.5em 0}"})
 
 # ---- 2. one TTF, nested stylesheet + font paths, bold/italic only have the regular face
 css = '''@font-face { font-family: "Alpha"; src: url("../Fonts/deep/Alpha-Regular.ttf") format("truetype"); }
 .alpha { font-family: "Alpha", serif; }'''
-build("t2-onettf",
+build("single-truetype-font",
       {"Text/ch1.xhtml": xhtml("One TTF", para("alpha", "Alpha") + styled("alpha", "Alpha") + para("p", "Reader default"), CSSLINK),
        "Styles/style.css": css, "Fonts/deep/Alpha-Regular.ttf": rd(FF + "FreeMono.ttf")},
       manifest_extra=font_item("f1", "Fonts/deep/Alpha-Regular.ttf"))
@@ -96,7 +96,7 @@ ch1 = (para("alpha", "Alpha") + styled("alpha", "Alpha") + styled("beta", "Beta"
        para("short", "Shorthand font: italic bold Gamma Two (only a regular face is embedded)") + para("eps", "Epsilon from data: URI (bold serif)") +
        para("deltaCls", "Delta from @import sub folder") + para("p", "Reader default again"))
 ch2 = para("zeta", "Zeta from inline style") + para("alpha", "Alpha in chapter two (same book, family reused)") + para("p", "Reader default")
-build("t3-multi",
+build("multiple-font-families",
       {"Text/ch1.xhtml": xhtml("Multi 1", ch1, CSSLINK), "Text/ch2.xhtml": xhtml("Multi 2", ch2, CSSLINK + inline),
        "Styles/style.css": css3, "Styles/sub/extra.css": extra,
        "Fonts/Alpha-Regular.ttf": rd(FF + "FreeMono.ttf"), "Fonts/Alpha-Bold.ttf": rd(FF + "FreeMonoBold.ttf"),
@@ -126,8 +126,8 @@ cssO = '''@font-face { font-family: "Obf"; src: url("../Fonts/Obf-Regular.otf");
 @font-face { font-family: "Obf"; font-weight: bold; src: url("../Fonts/Obf-Bold.otf"); }
 .obf { font-family: "Obf", serif; }'''
 bodyO = para("obf", "Obfuscated") + styled("obf", "Obfuscated") + para("p", "Reader default")
-for nm, ident, fn, alg in [("t4-obf-idpf", "urn:isbn:978-1-23456-789-7 \n ", idpf_obf, "http://www.idpf.org/2008/embedding"),
-                           ("t5-obf-adobe", "urn:uuid:abcdef01-2345-4678-89ab-cdef01234567", adobe_obf, "http://ns.adobe.com/pdf/enc#RC")]:
+for nm, ident, fn, alg in [("idpf-obfuscated-fonts", "urn:isbn:978-1-23456-789-7 \n ", idpf_obf, "http://www.idpf.org/2008/embedding"),
+                           ("adobe-obfuscated-fonts", "urn:uuid:abcdef01-2345-4678-89ab-cdef01234567", adobe_obf, "http://ns.adobe.com/pdf/enc#RC")]:
     build(nm, {"Text/ch1.xhtml": xhtml("Obfuscated", bodyO, CSSLINK), "Styles/style.css": cssO,
                "Fonts/Obf-Regular.otf": fn(rd(GIL + "GilliusADF-Regular.otf"), ident), "Fonts/Obf-Bold.otf": fn(rd(GIL + "GilliusADF-Bold.otf"), ident)},
           ident=ident, encryption=enc_xml(alg, ["OEBPS/Fonts/Obf-Regular.otf", "OEBPS/Fonts/Obf-Bold.otf"]),
@@ -155,7 +155,7 @@ cssB = '''@font-face { font-family: "Missing"; src: url("../Fonts/nothere.ttf");
 bodyB = "".join(para(c, l) for c, l in [("missing", "Missing file"), ("wtwo", "WOFF2 (unsupported)"), ("trunc", "Truncated TTF"), ("garbage", "Garbage bytes"),
                                           ("corrupt", "Corrupt directory"), ("eot", "EOT"), ("remote", "Remote URL"), ("good", "Good (woff2 first, ttf second)"),
                                           ("chain", "Fallback chain Trunc, Garbage, Good")]) + para("p", "Reader default")
-build("t6-bad", {"Text/ch1.xhtml": xhtml("Bad fonts", bodyB, CSSLINK), "Styles/style.css": cssB,
+build("broken-and-unsupported-fonts", {"Text/ch1.xhtml": xhtml("Bad fonts", bodyB, CSSLINK), "Styles/style.css": cssB,
                  "Fonts/trunc.ttf": trunc, "Fonts/garbage.ttf": garbage, "Fonts/corrupt.ttf": bytes(corrupt), "Fonts/a.woff2": woff2fake,
                  "Fonts/a.eot": eot, "Fonts/good.ttf": good},
       manifest_extra=font_item("f1", "Fonts/trunc.ttf") + font_item("f2", "Fonts/good.ttf"))
@@ -172,7 +172,7 @@ cssW = '''@font-face { font-family: "Woff"; src: url("../Fonts/Woff-Regular.woff
 @font-face { font-family: "Bask"; src: url("../Fonts/Bask.otf"); }
 .woff{font-family:Woff} .cff{font-family:Cff} .bask{font-family:Bask,serif}'''
 bodyW = styled("woff", "WOFF1") + styled("cff", "CFF OTF") + para("bask", "GFS Baskerville OTF") + para("p", "Reader default")
-build("t7-woff-otf", {"Text/ch1.xhtml": xhtml("WOFF and OTF", bodyW, CSSLINK), "Styles/style.css": cssW,
+build("woff-and-opentype-fonts", {"Text/ch1.xhtml": xhtml("WOFF and OTF", bodyW, CSSLINK), "Styles/style.css": cssW,
                       "Fonts/Woff-Regular.woff": to_woff(FF + "FreeMono.ttf"), "Fonts/Woff-Bold.woff": to_woff(FF + "FreeMonoBold.ttf"),
                       "Fonts/Cff-Regular.otf": rd(GIL + "GilliusADF-Regular.otf"), "Fonts/Cff-Bold.otf": rd(GIL + "GilliusADF-Bold.otf"),
                       "Fonts/Cff-Italic.otf": rd(GIL + "GilliusADF-Italic.otf"), "Fonts/Cff-BoldItalic.otf": rd(GIL + "GilliusADF-BoldItalic.otf"),
@@ -185,6 +185,6 @@ opts = subset.Options(); opts.layout_features = []
 ss = subset.Subsetter(opts); ss.populate(text="ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz.")  # no digits
 ss.subset(sub); bs = io.BytesIO(); sub.save(bs)
 cssS = '@font-face { font-family: "Sub"; src: url("../Fonts/sub.ttf"); } .sub{font-family:Sub,serif}'
-build("t8-subset", {"Text/ch1.xhtml": xhtml("Subset", para("sub", "Subset (no digits in this font)") + para("p", "Reader default"), CSSLINK),
+build("subset-font-missing-glyphs", {"Text/ch1.xhtml": xhtml("Subset", para("sub", "Subset (no digits in this font)") + para("p", "Reader default"), CSSLINK),
                     "Styles/style.css": cssS, "Fonts/sub.ttf": bs.getvalue()})
 print("ok", sorted(os.listdir(OUT)))

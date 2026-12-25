@@ -4,6 +4,6 @@
 #ifndef EPUBR_VERSION_H
 #define EPUBR_VERSION_H
 #ifndef EPUBR_VERSION   /* a test may build a module "as another version" with -DEPUBR_VERSION=\"x\" */
-#define EPUBR_VERSION "14.5.1"
+#define EPUBR_VERSION "14.6.0"
 #endif
 #endif

@@ -73,7 +73,7 @@ int main() {
 
     printf("[1] an Alpha's-Pen-Pal-style book: Adobe fonts, CSS names both\n");
     Book a;
-    CHECK(open(F, "epubs/alpha-like.epub", a), "book opens");
+    CHECK(open(F, "generated/books/fonts-adobe-obfuscated.epub", a), "book opens");
     int cin = F.bookFamily("cinzelregular"), yng = F.bookFamily("youngserifregular");
     CHECK(cin > 0 && yng > 0 && cin != yng, "CinzelRegular and YoungSerifRegular are both registered (the duplicate @font-face counts once)");
     CHECK(F.bookFamilyCount() == 2 && F.bookFaceCount() == 2, "exactly 2 families / 2 faces");
@@ -86,19 +86,19 @@ int main() {
     CHECK(uc >= 8 && uy >= 8 && uc != uy, "the face picked for each family is an embedded face (uid >= 8), and they differ");
     unsigned long long withFonts = frameHash(F, a.lays[0]);
     g_on = false;
-    Book off; open(F, "epubs/alpha-like.epub", off);
+    Book off; open(F, "generated/books/fonts-adobe-obfuscated.epub", off);
     unsigned long long without = frameHash(F, off.lays[0]);
     g_on = true;
     CHECK(withFonts != without, "the drawn pixels differ from the reader's default font: the embedded fonts are really used");
     CHECK(famOfFirst(off.chs[0], Block::Para) == 0 && F.bookFamilyCount() == 0, "with 'Use the book's fonts' off nothing is loaded and runs keep the default");
-    open(F, "epubs/alpha-like.epub", a);
+    open(F, "generated/books/fonts-adobe-obfuscated.epub", a);
     CHECK(logHas("Text uses the embedded font \"cinzelregular\"") && logHas("Text uses the embedded font \"youngserifregular\""), "log: first use of each embedded font while rendering");
     bookfonts::summarize(F);
     CHECK(logHas("Embedded font \"cinzelregular\": requested by CSS") && !logHas("loaded fine but no style"), "log: summary says both fonts were used");
 
     printf("[2] the same book as published: fonts load, nothing names them\n");
     Book u;
-    CHECK(open(F, "epubs/alpha-unused.epub", u), "book opens");
+    CHECK(open(F, "generated/books/fonts-embedded-but-unused.epub", u), "book opens");
     CHECK(F.bookFamilyCount() == 2, "both fonts are decoded and registered");
     CHECK(famOfFirst(u.chs[0], Block::Para) == 0 && famOfFirst(u.chs[0], Block::Heading) == 0, "every run keeps the reader's font, as the CSS asks (font-family: inherit)");
     CHECK(logHas("none of chapter 1's text uses them") && logHas("that is how the book is styled, not a loading problem"), "log: says exactly why the default font is shown");
@@ -109,7 +109,7 @@ int main() {
     printf("[3] font-family: inherit must keep the parent's embedded font\n");
     {
         Epub* e = a.epub.get();
-        open(F, "epubs/alpha-like.epub", a);
+        open(F, "generated/books/fonts-adobe-obfuscated.epub", a);
         std::string html = "<html><head><style>.a{font-family:YoungSerifRegular} .b{font-family:inherit} .c{font-family:initial}</style></head><body>"
                            "<div class='a'><p class='b'>inherits</p><p class='c'>resets</p><p>plain child</p></div></body></html>";
         auto css = makeCssCache(); DocEnv env;
@@ -125,13 +125,13 @@ int main() {
 
     printf("[4] failures leave a trace and the reader falls back to its own font\n");
     {
-        Book m; open(F, "epubs/missing-font.epub", m);
+        Book m; open(F, "generated/books/fonts-file-missing.epub", m);
         CHECK(famOfFirst(m.chs[0], Block::Heading) == 0 && famOfFirst(m.chs[0], Block::Para) == F.bookFamily("youngserifregular") && F.bookFamily("youngserifregular") > 0, "missing Cinzel file: headings use the default, paragraphs still use the font that exists");
         CHECK(logHas("Embedded font \"cinzelregular\" not used") && logHas("not in the book"), "log: WARN names the family and the reason");
-        Book d; open(F, "epubs/drm.epub", d);
+        Book d; open(F, "generated/books/fonts-drm-encrypted.epub", d);
         CHECK(F.bookFamilyCount() == 0 && famOfFirst(d.chs[0], Block::Para) == 0, "DRM fonts: none registered, default font used");
         CHECK(logHas("encrypted (DRM)"), "log: the failure says DRM");
-        Book k; open(F, "epubs/bad-key.epub", k);
+        Book k; open(F, "generated/books/fonts-wrong-key.epub", k);
         CHECK(F.bookFamilyCount() == 0, "wrong key: nothing registered");
         CHECK(logHas("could not be restored") && logHas("produced a valid font header"), "log: the restore stage is named as the one that failed");
         CHECK(logHas("asks for font-family"), "log: the CSS font-family that fell back to the default is reported");
@@ -162,7 +162,7 @@ int main() {
 
     printf("[6] the log stays readable and says what it means\n");
     {
-        Book b; open(F, "epubs/alpha-like.epub", b);
+        Book b; open(F, "generated/books/fonts-adobe-obfuscated.epub", b);
         Epub* e = b.epub.get();
         std::string para;
         for (int i = 0; i < 60; ++i) para += "<p style=\"font-family:'Bembo Std', serif\">paragraph " + std::to_string(i) + "</p>";
@@ -206,7 +206,7 @@ int main() {
         CHECK(px(im, 200, 230) < 50 && px(im, 99, 230) > 700 && px(im, 301, 230) > 700, "filled: exactly the rectangle");
         UnloadImage(im);
 
-        std::ifstream f("pics/photo.jpg", std::ios::binary); std::stringstream ss; ss << f.rdbuf(); std::string jpg = ss.str();
+        std::ifstream f("generated/pictures/photo.jpg", std::ios::binary); std::stringstream ss; ss << f.rdbuf(); std::string jpg = ss.str();
         DecodedImage d; std::string err;
         bool ok = decodeImage((const unsigned char*)jpg.data(), jpg.size(), d, err);
         Image gi{}; Texture2D t{};

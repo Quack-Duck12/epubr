@@ -78,28 +78,59 @@ try { $RequiredModules = @((& $make.Source '-s' 'print-modules') -split '\s+' | 
 finally { Pop-Location }
 if ($RequiredModules.Count -eq 0) { throw 'The makefile reported no modules (make print-modules).' }
 
+$BuiltManifest = Join-Path $ProjectRoot 'epubr.manifest'
+if (-not (Test-Path $BuiltManifest -PathType Leaf) -or (Get-Content $BuiltManifest -TotalCount 1) -ne "epubr-modules 1 $Version") {
+    throw "epubr.manifest is missing or was built as another version than $Version. Rebuild without -SkipCompile."
+}
+Push-Location $ProjectRoot
+try { $CoreModules = @((& $make.Source '-s' 'print-core') -split '\s+' | Where-Object { $_ }) }
+finally { Pop-Location }
+if ($CoreModules.Count -eq 0) { throw 'The makefile reported no core libraries (make print-core).' }
+$OptionalModules = @($RequiredModules | Where-Object { $CoreModules -notcontains $_ })
 if (Test-Path $StageDir) { Remove-Item $StageDir -Recurse -Force }
 New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 Copy-Item $ExePath (Join-Path $StageDir 'epubr.exe')
 
-# The modules (DLLs) the program loads at start, next to epubr.exe in a modules folder.
+# Core libraries go next to epubr.exe, optional modules into modules\.
 $StageModules = Join-Path $StageDir 'modules'
 New-Item -ItemType Directory -Path $StageModules -Force | Out-Null
-foreach ($m in $RequiredModules) {
+foreach ($m in $CoreModules) {
+    $dll = Join-Path $ProjectRoot "epubr_$m.dll"
+    if (-not (Test-Path $dll -PathType Leaf)) { throw "Library not found: $dll. Run make or omit -SkipCompile." }
+    Copy-Item $dll $StageDir
+}
+foreach ($m in $OptionalModules) {
     $dll = Join-Path $ModulesDir "epubr_$m.dll"
-    if (-not (Test-Path $dll -PathType Leaf)) { throw "Module not found: $dll. Run make (it builds the modules too) or omit -SkipCompile." }
+    if (-not (Test-Path $dll -PathType Leaf)) { throw "Module not found: $dll. Run make or omit -SkipCompile." }
     Copy-Item $dll $StageModules
 }
-# The MSI's Modules component group is generated from the staged modules: one component per library.
-$ModuleComponents = ($RequiredModules | ForEach-Object {
+# The installation records: the program loads a library without asking only if its checksum is listed here.
+function Write-Manifest([string]$Dir, [string[]]$Names) {
+    $lines = @("epubr-modules 1 $Version") + @($Names | ForEach-Object {
+        "$((Get-FileHash (Join-Path $Dir "epubr_$_.dll") -Algorithm SHA256).Hash.ToLowerInvariant()) epubr_$_.dll"
+    })
+    [System.IO.File]::WriteAllText((Join-Path $Dir 'epubr.manifest'), (($lines -join "`n") + "`n"))
+}
+Write-Manifest $StageDir $CoreModules
+Write-Manifest $StageModules $OptionalModules
+# The MSI component groups are generated from the staged files: one component per library.
+$CoreComponents = ($CoreModules | ForEach-Object {
+    "      <Component Id=`"Core_$_`" Guid=`"*`"><File Source=`"dist\epubr\epubr_$_.dll`" KeyPath=`"yes`" /></Component>"
+}) -join "`n"
+$ModuleComponents = ($OptionalModules | ForEach-Object {
     "      <Component Id=`"Module_$_`" Guid=`"*`"><File Source=`"dist\epubr\modules\epubr_$_.dll`" KeyPath=`"yes`" /></Component>"
 }) -join "`n"
 $ModulesWxsText = @"
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Fragment>
+    <ComponentGroup Id="CoreFiles" Directory="INSTALLFOLDER">
+$CoreComponents
+      <Component Id="CoreManifest" Guid="*"><File Id="CoreManifestFile" Source="dist\epubr\epubr.manifest" KeyPath="yes" /></Component>
+    </ComponentGroup>
     <ComponentGroup Id="Modules" Directory="MODULESFOLDER">
 $ModuleComponents
+      <Component Id="ModuleManifest" Guid="*"><File Id="ModuleManifestFile" Source="dist\epubr\modules\epubr.manifest" KeyPath="yes" /></Component>
     </ComponentGroup>
   </Fragment>
 </Wix>
@@ -123,20 +154,20 @@ if (Test-Path $FontsDir -PathType Container) {
     Copy-Item $FontsDir (Join-Path $StageDir 'fonts') -Recurse
 }
 
-# Set only Package/@Version without accidentally changing InstallerVersion.
+# Set only the ProductVersion define without accidentally changing InstallerVersion.
 # Work on a temporary copy so the checked-in Package.wxs remains unchanged.
 if ($Version -notmatch '^\d+\.\d+\.\d+$') {
     throw "Invalid MSI version '$Version'. Use a three-part numeric version such as 1.0.0 or 1.2.3."
 }
 $WxsText = Get-Content $WxsPath -Raw
-$PackageVersionPattern = '(<Package\b[^>]*\bVersion=")[^"]+(")'
+$PackageVersionPattern = '(<\?define ProductVersion=")[^"]+(")'
 $VersionMatch = [regex]::Match(
     $WxsText,
     $PackageVersionPattern,
     [System.Text.RegularExpressions.RegexOptions]::Singleline
 )
 if (-not $VersionMatch.Success) {
-    throw 'Could not locate Package/@Version in Package.wxs.'
+    throw 'Could not locate the ProductVersion define in Package.wxs.'
 }
 $WxsText = [regex]::Replace(
     $WxsText,

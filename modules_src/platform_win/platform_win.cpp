@@ -221,13 +221,42 @@ void installCrashHandler(void (*report)(const char*)) {
     SetUnhandledExceptionFilter(crashFilter);
 }
 
+int ask(const std::string& text, const wchar_t* title, UINT flags) {
+    return MessageBoxW(nullptr, widen(text, CP_UTF8).c_str(), title, flags | MB_SETFOREGROUND | MB_TASKMODAL);
+}
+
+int moduleWarning(const EpubrModuleWarning* items, uint32_t n, uint8_t* remove, int* remember) {
+    std::string text = "epubr found files that are not part of this installation or have changed.\n"
+                       "A module is a program and can do anything you can. Load only modules you trust.\n";
+    for (uint32_t i = 0; i < n; ++i) {
+        if (i == 6) { text += "\n... and " + std::to_string(n - i) + " more (see epubr.log)\n"; break; }
+        text += std::string("\n") + items[i].name + ": " + items[i].reason + "\n" + items[i].path + "\n";
+    }
+    text += "\nYes: load them\nNo: choose modules to remove\nCancel: exit epubr";
+    int r = ask(text, L"epubr: module warning", MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3);
+    if (r == IDYES) {
+        *remember = ask("Do not ask again for these exact files?", L"epubr", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+        return EPUBR_WARN_CONTINUE;
+    }
+    if (r == IDNO) {
+        for (uint32_t i = 0; i < n; ++i)
+            remove[i] = ask(std::string("Remove the module ") + items[i].name + "?\n\n" + items[i].path, L"Remove modules", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+        return EPUBR_WARN_REMOVE;
+    }
+    return r == IDCANCEL ? EPUBR_WARN_EXIT : EPUBR_WARN_UNAVAILABLE;
+}
+
+int confirm(const char* title, const char* text) {
+    return ask(text, widen(title, CP_UTF8).c_str(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+}
+
 const EpubrPlatformApi API = {
     sizeof(EpubrPlatformApi), "Windows", 0,
     pick, confirmMoveBook, openUrl,
     repairPath, pathKey, absolutePath, fopenRead, getenvUtf8, commandLine, exeDir, codePage,
-    configDir, homeDir, systemFontDirs, localTime, installCrashHandler,
+    configDir, homeDir, systemFontDirs, localTime, installCrashHandler, moduleWarning, confirm,
 };
-const EpubrModuleInfo INFO = {sizeof(EpubrModuleInfo), EPUBR_ABI_MAJOR, EPUBR_ABI_MINOR, 1, "platform_win", EPUBR_KIND_PLATFORM, EPUBR_VERSION, &API, nullptr};
+const EpubrModuleInfo INFO = {sizeof(EpubrModuleInfo), EPUBR_ABI_MAJOR, EPUBR_ABI_MINOR, 1, "platform_win", EPUBR_KIND_PLATFORM, EPUBR_VERSION, &API, nullptr, nullptr, nullptr, nullptr, 0};
 
 }  // namespace
 

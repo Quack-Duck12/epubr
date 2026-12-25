@@ -2,15 +2,13 @@
 // operating-system specific code: loading a library needs the OS before the platform module exists.
 //
 // Lifecycle contract
-//   * A module is "initialised" when its entry function returns a descriptor the loader accepts (it passed every check
-//     below). Only then is it registered, and only registered modules are ever called afterwards.
-//   * Modules are registered in a fixed order: the platform first, then the others sorted by name (static builds) or by file
-//     name (shared builds), then the user plug-ins.
-//   * shutdown() calls the optional shutdown function of every registered module in the reverse order of registration, once.
-//     A module whose descriptor was refused is never shut down, and neither is one whose descriptor is too small to
-//     contain the shutdown field.
-//   * If start-up stops half way (a required module is missing) the program still calls shutdown(), so the modules that were
-//     registered are shut down like in a normal exit.
+//   * A module in a file is only opened if the installation record of its folder (modules.manifest) matches it, or the
+//     user approved it in the warning dialog or acknowledged exactly this file before. The platform module is the one
+//     exception: it provides that dialog, so it is loaded and the log says so.
+//   * An accepted module is started after the modules it depends on: init() (if any), then it is registered. Only
+//     registered modules are ever called afterwards. Without dependencies the order is: platform, then by name.
+//   * shutdown() calls shutdown_checked (or shutdown) of every registered module in the reverse order, once.
+//   * If start-up stops half way the program still calls shutdown().
 #include "modules.h"
 
 #include <algorithm>
@@ -25,6 +23,7 @@
 #include "epubr/module_support.h"
 #include "locations.h"
 #include "log.h"
+#include "modpolicy.h"
 #include "platform.h"
 
 #ifdef _WIN32
@@ -65,6 +64,8 @@ std::map<std::string, std::string> g_settings;
 std::string g_folder;
 std::vector<std::string> g_notes;   // search order and refused candidates, for --modules-info
 bool g_ok = false;
+bool g_exit = false;
+std::vector<std::string> g_unused;   // "name: why it was not used", for --modules-info
 
 // ---------------------------------------------------------------- what modules may call
 const char* levelName(int l) { return l <= EPUBR_LOG_DEBUG ? "DEBUG" : l == EPUBR_LOG_INFO ? "INFO " : l == EPUBR_LOG_WARN ? "WARN " : "ERROR"; }
@@ -153,10 +154,26 @@ bool checkSearch(const void* api, std::string& why) {
     return true;
 }
 
-// Checks a descriptor and registers its interface. userFolder: only low-risk kinds are accepted there.
-bool registerModule(const EpubrModuleInfo* mi, const std::string& path, const std::string& origin, bool isStatic, bool userFolder, std::string& why) {
+// ---------------------------------------------------------------- one candidate module
+struct Cand {
+    std::string name, file, path, origin, sha;
+    bool isStatic = false, plugin = false;
+    EpubrEntryFn entry = nullptr;
+    modpolicy::Trust trust = modpolicy::Trust::Shipped;
+    const EpubrModuleInfo* mi = nullptr;
+    std::vector<modpolicy::Dep> deps;
+};
+
+void unusable(const Cand& c, const std::string& why) {
+    note(true, "Module " + c.path + " (" + c.origin + ") was not used: " + why);
+    g_unused.push_back(c.name + ": " + why);
+}
+
+// Checks the descriptor and the table of its kind; nothing is registered and nothing else is called.
+bool validate(Cand& c, std::string& why) {
+    const EpubrModuleInfo* mi = c.mi;
     if (!mi) { why = "the entry function returned no descriptor"; return false; }
-    // 1. the descriptor: only the fields its advertised size covers may be read
+    // only the fields the advertised size covers may be read
     if (mi->struct_size < EPUBR_MODULE_INFO_MIN_SIZE) {
         why = "its descriptor is " + std::to_string(mi->struct_size) + " bytes; at least " + std::to_string((unsigned)EPUBR_MODULE_INFO_MIN_SIZE) + " are required";
         return false;
@@ -164,26 +181,91 @@ bool registerModule(const EpubrModuleInfo* mi, const std::string& path, const st
     if (!mi->name || !*mi->name || !mi->kind || !mi->api) { why = "its descriptor has no name, kind or interface table"; return false; }
     if (mi->abi_major != EPUBR_ABI_MAJOR) { why = "built for module interface " + std::to_string(mi->abi_major) + ", this program uses " + std::to_string(EPUBR_ABI_MAJOR); return false; }
     std::string kind = mi->kind;
-    if (userFolder && kind != EPUBR_KIND_SEARCH && kind != EPUBR_KIND_FORMAT) { why = "a user folder may only hold search and format modules"; return false; }
-    for (auto& m : g_list) if (m.name == mi->name) { why = "a module with this name is already loaded"; return false; }
-    // 2. the interface table of its kind: big enough, and every required function present
-    if (kind == EPUBR_KIND_PLATFORM) { if (g_platform) { why = "a platform module is already loaded"; return false; } if (!checkPlatform(mi->api, why)) return false; }
-    else if (kind == EPUBR_KIND_STORE) { if (g_store) { why = "a store module is already loaded"; return false; } if (!checkStore(mi->api, why)) return false; }
-    else if (kind == EPUBR_KIND_LAYOUT) { if (g_layout) { why = "a layout module is already loaded"; return false; } if (!checkLayout(mi->api, why)) return false; }
+    if (c.plugin && kind != EPUBR_KIND_SEARCH && kind != EPUBR_KIND_FORMAT) { why = "a user folder may only hold search and format modules"; return false; }
+    if (kind == EPUBR_KIND_PLATFORM) { if (!checkPlatform(mi->api, why)) return false; }
+    else if (kind == EPUBR_KIND_STORE) { if (!checkStore(mi->api, why)) return false; }
+    else if (kind == EPUBR_KIND_LAYOUT) { if (!checkLayout(mi->api, why)) return false; }
     else if (kind == EPUBR_KIND_FORMAT) { if (!checkFormat(mi->api, why)) return false; }
     else if (kind == EPUBR_KIND_SEARCH) { if (!checkSearch(mi->api, why)) return false; }
     else { why = "unknown module kind \"" + kind + "\""; return false; }
-    // 3. accepted: register it
+    c.deps.clear();
+    if (EPUBR_HAS_FIELD(mi, EpubrModuleInfo, n_deps) && mi->n_deps) {
+        if (!mi->deps || mi->n_deps > 64) { why = "its dependency list is invalid"; return false; }
+        for (uint32_t i = 0; i < mi->n_deps; ++i) {
+            const EpubrModuleDep& d = mi->deps[i];
+            if (!d.name || !*d.name) { why = "a dependency has no name"; return false; }
+            c.deps.push_back({d.name, (d.flags & EPUBR_DEP_OPTIONAL) != 0, d.min_version, d.max_version});
+        }
+    }
+    const char* build = EPUBR_HAS_FIELD(mi, EpubrModuleInfo, build) && mi->build ? mi->build : "";
+    if (!c.isStatic && c.origin != "local" && c.origin != "override" && strcmp(build, EPUBR_APP_VERSION) != 0) {
+        why = std::string("built for epubr ") + build + ", this program is " + EPUBR_APP_VERSION;
+        return false;
+    }
+    return true;
+}
+
+// Initialises a validated module and makes its interface available.
+bool start(const Cand& c, std::string& why) {
+    const EpubrModuleInfo* mi = c.mi;
+    std::string kind = mi->kind;
+    for (auto& m : g_list) if (m.name == mi->name) { why = "a module with this name is already loaded"; return false; }
+    if ((kind == EPUBR_KIND_PLATFORM && g_platform) || (kind == EPUBR_KIND_STORE && g_store) || (kind == EPUBR_KIND_LAYOUT && g_layout)) {
+        why = "a " + kind + " module is already loaded";
+        return false;
+    }
+    if (EPUBR_HAS_FIELD(mi, EpubrModuleInfo, init) && mi->init) {
+        int rc = mi->init();
+        if (rc != 0) { why = "its init function failed (returned " + std::to_string(rc) + ")"; return false; }
+    }
     if (kind == EPUBR_KIND_PLATFORM) { g_platform = (const EpubrPlatformApi*)mi->api; g_host.platform = g_platform; }
     else if (kind == EPUBR_KIND_STORE) g_store = (const EpubrStoreApi*)mi->api;
     else if (kind == EPUBR_KIND_LAYOUT) g_layout = (const EpubrLayoutApi*)mi->api;
     else if (kind == EPUBR_KIND_FORMAT) g_formats.push_back((const EpubrFormatApi*)mi->api);
     else g_search.push_back((const EpubrSearchApi*)mi->api);
     modules::Info i;
-    i.name = mi->name; i.kind = kind; i.build = EPUBR_HAS_FIELD(mi, EpubrModuleInfo, build) && mi->build ? mi->build : ""; i.path = path; i.version = mi->module_version;
-    i.isStatic = isStatic; i.userFolder = userFolder; i.origin = origin; i.info = mi;
-    i.shutdownFn = EPUBR_HAS_FIELD(mi, EpubrModuleInfo, shutdown) ? mi->shutdown : nullptr;   // optional trailing field
+    i.name = mi->name; i.kind = kind; i.build = EPUBR_HAS_FIELD(mi, EpubrModuleInfo, build) && mi->build ? mi->build : ""; i.path = c.path;
+    i.version = mi->module_version; i.isStatic = c.isStatic; i.userFolder = c.plugin; i.origin = c.origin; i.info = mi;
+    i.trust = c.isStatic ? "" : modpolicy::label(c.trust);
+    i.shutdownFn = EPUBR_HAS_FIELD(mi, EpubrModuleInfo, shutdown) ? mi->shutdown : nullptr;
+    i.shutdownChecked = EPUBR_HAS_FIELD(mi, EpubrModuleInfo, shutdown_checked) ? mi->shutdown_checked : nullptr;
     g_list.push_back(i);
+    return true;
+}
+
+// Starts the validated modules in dependency order. A module whose required dependency did not start is not started.
+void startAll(std::vector<Cand>& cands) {
+    std::vector<modpolicy::Node> nodes;
+    for (auto& m : g_list) nodes.push_back({m.name, m.version, {}});   // already running (the platform)
+    std::map<std::string, const Cand*> by;
+    for (auto& c : cands) {
+        if (!by.emplace(c.mi->name, &c).second) { unusable(c, "a module with this name is already loaded"); continue; }
+        nodes.push_back({c.mi->name, c.mi->module_version, c.deps});
+    }
+    modpolicy::Order o = modpolicy::resolve(nodes);
+    for (auto& kv : o.rejected) if (by.count(kv.first)) unusable(*by[kv.first], kv.second);
+    for (auto& name : o.order) {
+        if (!by.count(name)) continue;
+        const Cand& c = *by[name];
+        std::string why;
+        for (auto& d : c.deps) {
+            bool up = std::any_of(g_list.begin(), g_list.end(), [&](const modules::Info& m) { return m.name == d.name; });
+            if (!d.optional && !up) { why = "it requires module \"" + d.name + "\", which did not start"; break; }
+        }
+        if (!why.empty() || !start(c, why)) unusable(c, why);
+    }
+}
+
+bool missingRequired(std::string& fatal, const std::string& searched) {
+    std::vector<std::string> missing;
+    if (!g_store) missing.push_back("store (epubr_store_*)");
+    if (g_formats.empty()) missing.push_back("book format (epubr_format_*)");
+    if (!g_layout) missing.push_back("layout (epubr_layout_*)");
+    if (missing.empty()) return false;
+    fatal = "epubr cannot start: files it needs are missing or could not be loaded." + searched;
+    for (auto& m : missing) fatal += "\n  - " + m;
+    for (auto& u : g_unused) fatal += "\n  " + u;
+    fatal += "\n\nRepair or reinstall epubr. The log (epubr.log) says why a module was refused.";
     return true;
 }
 
@@ -197,11 +279,11 @@ namespace modules {
 
 #ifdef EPUBR_STATIC_MODULES
 namespace {
-bool addStatic(const std::string& name, EpubrEntryFn entry, std::string& fatal) {
-    std::string why;
-    const EpubrModuleInfo* mi = entry(&g_host);
-    if (!registerModule(mi, "(built in)", "built in", true, false, why)) { fatal = "The built-in module " + name + " could not be used: " + why; return false; }
-    return true;
+Cand builtIn(const std::string& name, EpubrEntryFn entry) {
+    Cand c;
+    c.name = name; c.isStatic = true; c.origin = "built in"; c.path = "(built in)";
+    c.mi = entry(&g_host);
+    return c;
 }
 }  // namespace
 
@@ -215,16 +297,30 @@ bool loadPlatform(std::string& fatal) {
 #endif
     std::string name = std::string("platform_") + (want && *want ? want : os);
     for (auto& r : staticRegistry())
-        if (r.first == name) return addStatic(r.first, r.second, fatal);
+        if (r.first == name) {
+            Cand c = builtIn(r.first, r.second);
+            std::string why;
+            if (validate(c, why) && start(c, why)) return true;
+            fatal = "The built-in module " + name + " could not be used: " + why;
+            return false;
+        }
     fatal = "The built-in platform module " + name + " is not part of this build.";
     return false;
 }
 
-bool loadRest(std::string& fatal) {
+bool loadRest(std::string& fatal, bool) {
     std::vector<std::pair<std::string, EpubrEntryFn>> rest;
     for (auto& r : staticRegistry()) if (r.first.rfind("platform_", 0) != 0) rest.push_back(r);
     std::sort(rest.begin(), rest.end(), [](auto& a, auto& b) { return a.first < b.first; });
-    for (auto& r : rest) if (!addStatic(r.first, r.second, fatal)) return false;
+    std::vector<Cand> cands;
+    for (auto& r : rest) {
+        Cand c = builtIn(r.first, r.second);
+        std::string why;
+        if (!validate(c, why)) { fatal = "The built-in module " + r.first + " could not be used: " + why; return false; }
+        cands.push_back(c);
+    }
+    startAll(cands);
+    if (missingRequired(fatal, "")) return false;
     g_ok = true;
     return true;
 }
@@ -256,16 +352,9 @@ EpubrEntryFn openLibrary(const std::string& path, std::string& why) {
 #endif
 }
 
-struct Candidate {
-    std::string file;     // epubr_<name>.so
-    std::string path;
-    std::string origin;
-};
-
-// Every module file in the search folders, grouped by file name; within a name, in search order (the best first).
-// A file is only considered if it is a regular file named epubr_<something><ext>.
-std::map<std::string, std::vector<Candidate>> findCandidates(const std::vector<loc::Dir>& dirs, const std::function<bool(const std::string&)>& wanted) {
-    std::map<std::string, std::vector<Candidate>> out;
+// Every module file in the folders, grouped by file name; within a name in search order (the best first).
+using Groups = std::map<std::string, std::vector<Cand>>;
+void findCandidates(Groups& out, const std::vector<loc::Dir>& dirs, const std::function<bool(const std::string&)>& wanted, bool plugin) {
     std::error_code ec;
     for (auto& d : dirs) {
         fs::path dir = fs::u8path(d.path);
@@ -277,35 +366,135 @@ std::map<std::string, std::vector<Candidate>> findCandidates(const std::vector<l
             size_t el = strlen(LIB_EXT);
             if (n.rfind("epubr_", 0) != 0 || n.size() <= el + 6 || n.compare(n.size() - el, std::string::npos, LIB_EXT) != 0) continue;
             if (!wanted(n)) continue;
-            out[n].push_back({n, it->path().u8string(), d.origin});
+            Cand c;
+            c.file = n; c.name = n.substr(6, n.size() - 6 - el); c.path = it->path().u8string(); c.origin = d.origin; c.plugin = plugin;
+            out[n].push_back(c);
         }
     }
-    return out;
 }
 
-// Loads the best usable copy of each module file. A copy outside the program's own folder (a per-user or system install)
-// is only used if it was built for exactly this version of the program, so an old installed copy can never be mixed in.
-int loadCandidates(const std::map<std::string, std::vector<Candidate>>& cands) {
-    int loaded = 0;
-    for (auto& kv : cands) {
-        bool done = false;
-        for (size_t i = 0; i < kv.second.size() && !done; ++i) {
-            const Candidate& c = kv.second[i];
+// What is known about a file without opening it as a library.
+void classify(Cand& c, std::map<std::string, modpolicy::Manifest>& manifests) {
+    c.sha = modpolicy::fileSha256(c.path);
+    if (c.plugin) { c.trust = modpolicy::Trust::External; return; }
+    std::string dir = fs::u8path(c.path).parent_path().u8string();
+    if (!manifests.count(dir)) manifests[dir] = modpolicy::loadManifest(dir);
+    c.trust = modpolicy::classify(manifests[dir], c.file, c.sha, EPUBR_APP_VERSION);
+}
+
+// Opens the library and checks what it describes. Each file is opened once.
+bool openAndValidate(Cand& c, std::string& why) {
+    static std::map<std::string, std::pair<const EpubrModuleInfo*, std::string>> opened;
+    auto it = opened.find(c.path);
+    if (it == opened.end()) {
+        std::string err;
+        EpubrEntryFn entry = openLibrary(c.path, err);
+        const EpubrModuleInfo* mi = entry ? entry(&g_host) : nullptr;
+        it = opened.emplace(c.path, std::make_pair(mi, err)).first;
+    }
+    c.mi = it->second.first;
+    if (!c.mi && !it->second.second.empty()) { why = it->second.second; return false; }
+    return validate(c, why);
+}
+
+std::string ackFile() {
+    std::string cfg = plat::configDir();
+    return cfg.empty() ? std::string() : cfg + "/module_acks.txt";
+}
+
+struct Selection {
+    std::vector<Cand> ready;     // validated, may be started
+    std::vector<Cand> ask;       // not opened: the user has to decide
+};
+
+// For every file name the best copy that is usable, or that needs the user's decision.
+Selection select(const Groups& groups, const std::set<std::string>& approved, std::set<std::string>& refused) {
+    Selection s;
+    std::map<std::string, modpolicy::Manifest> manifests;
+    modpolicy::Acks acks = ackFile().empty() ? modpolicy::Acks() : modpolicy::loadAcks(ackFile());
+    if (acks.damaged) note(true, "The list of acknowledged modules is damaged and is ignored");
+    for (auto& g : groups) {
+        for (size_t i = 0; i < g.second.size(); ++i) {
+            Cand c = g.second[i];
+            if (refused.count(c.path)) continue;
+            classify(c, manifests);
+            bool installed = c.origin == "user" || c.origin == "system";
             std::string why;
-            EpubrEntryFn entry = openLibrary(c.path, why);
-            const EpubrModuleInfo* mi = entry ? entry(&g_host) : nullptr;
-            if (entry && mi && mi->struct_size >= EPUBR_FIELD_END(EpubrModuleInfo, build) && mi->build && c.origin != "local" && c.origin != "override" && strcmp(mi->build, EPUBR_APP_VERSION) != 0)
-                why = std::string("built for epubr ") + mi->build + ", this program is " + EPUBR_APP_VERSION;
-            else if (entry && registerModule(mi, c.path, c.origin, false, false, why)) {
-                ++loaded;
-                done = true;
-                for (size_t k = i + 1; k < kv.second.size(); ++k) g_notes.push_back(kv.second[k].path + " (" + kv.second[k].origin + ") is shadowed by " + c.path);
-                continue;
-            }
-            note(true, "Module " + c.path + " (" + c.origin + ") was not used: " + why);
+            if (c.trust == modpolicy::Trust::OtherVersion && installed) why = "installed by another version of epubr";
+            else if (c.trust != modpolicy::Trust::Shipped && !approved.count(c.path) && !acks.has(c.name, c.sha)) { s.ask.push_back(c); }
+            else if (openAndValidate(c, why)) s.ready.push_back(c);
+            if (!why.empty()) { refused.insert(c.path); unusable(c, why); continue; }
+            for (size_t k = i + 1; k < g.second.size(); ++k) g_notes.push_back(g.second[k].path + " (" + g.second[k].origin + ") is shadowed by " + c.path);
+            break;
         }
     }
-    return loaded;
+    return s;
+}
+
+// Deletes the chosen files after a confirmation.
+void removeModules(const std::vector<Cand>& chosen, std::set<std::string>& refused) {
+    if (chosen.empty()) return;
+    std::string text = "Delete these module files permanently?\n";
+    for (auto& c : chosen) text += "\n" + c.path;
+    if (!EPUBR_HAS_FIELD(g_platform, EpubrPlatformApi, confirm) || !g_platform->confirm || !g_platform->confirm("Remove modules", text.c_str())) {
+        note(false, "Module removal was not confirmed: nothing was deleted");
+        return;
+    }
+    modpolicy::Acks acks = ackFile().empty() ? modpolicy::Acks() : modpolicy::loadAcks(ackFile());
+    for (auto& c : chosen) {
+        std::error_code ec;
+        if (fs::remove(fs::u8path(c.path), ec) && !ec) {
+            note(false, "Removed module " + c.path);
+            acks.forget(c.name);
+        } else {
+            refused.insert(c.path);
+            unusable(c, "it could not be removed (" + ec.message() + ") and is not loaded");
+        }
+    }
+    std::string err;
+    if (!ackFile().empty() && !modpolicy::saveAcks(ackFile(), acks, err)) note(true, "Could not update the acknowledged modules: " + err);
+}
+
+// Asks about flagged modules until none is left. Returns the modules to start; false if the user chose Exit.
+template <class Discover>
+bool settle(Discover discover, bool interactive, std::vector<Cand>& ready) {
+    std::set<std::string> approved, refused;
+    for (;;) {
+        Groups groups = discover();
+        Selection s = select(groups, approved, refused);
+        if (s.ask.empty()) { ready = s.ready; return true; }
+        int action = EPUBR_WARN_UNAVAILABLE, remember = 0;
+        std::vector<uint8_t> remove(s.ask.size(), 0);
+        if (interactive && EPUBR_HAS_FIELD(g_platform, EpubrPlatformApi, module_warning) && g_platform->module_warning) {
+            std::vector<EpubrModuleWarning> items;
+            for (auto& c : s.ask) items.push_back({c.name.c_str(), modpolicy::reason(c.trust), c.path.c_str(), c.sha.c_str()});
+            action = g_platform->module_warning(items.data(), (uint32_t)items.size(), remove.data(), &remember);
+        }
+        if (action == EPUBR_WARN_EXIT) { note(false, "Exit was chosen at the module warning"); g_exit = true; return false; }
+        if (action == EPUBR_WARN_REMOVE) {
+            std::vector<Cand> chosen;
+            for (size_t i = 0; i < s.ask.size(); ++i) if (remove[i]) chosen.push_back(s.ask[i]);
+            removeModules(chosen, refused);
+        } else if (action == EPUBR_WARN_CONTINUE) {
+            std::string file = ackFile(), err;
+            modpolicy::Acks acks = remember && !file.empty() ? modpolicy::loadAcks(file) : modpolicy::Acks();
+            for (auto& c : s.ask) {
+                approved.insert(c.path);
+                note(false, "Module " + c.path + " (" + modpolicy::label(c.trust) + ") was approved by the user, SHA-256 " + c.sha);
+                acks.add(c.name, c.sha);
+            }
+            if (remember && !file.empty()) {
+                acks.damaged = false;
+                if (!modpolicy::saveAcks(file, acks, err)) note(true, "Could not remember the choice: " + err);
+            }
+        } else {
+            for (auto& c : s.ask) {
+                refused.insert(c.path);
+                unusable(c, std::string("it needs your approval (") + modpolicy::label(c.trust) + ")" +
+                                (interactive ? " and no dialog could be shown" : "; start epubr normally to review it"));
+            }
+        }
+    }
 }
 }  // namespace
 
@@ -322,55 +511,54 @@ bool loadPlatform(std::string& fatal) {
     const char* os = "linux";
 #endif
     std::string file = std::string("epubr_platform_") + (want && *want ? want : os) + LIB_EXT;
-    loadCandidates(findCandidates(dirs, [&](const std::string& n) { return n == file; }));
+    Groups groups;
+    findCandidates(groups, dirs, [&](const std::string& n) { return n == file; }, false);
+    std::map<std::string, modpolicy::Manifest> manifests;
+    for (auto& g : groups)
+        for (auto c : g.second) {
+            if (g_platform) { g_notes.push_back(c.path + " (" + c.origin + ") is shadowed"); continue; }
+            classify(c, manifests);
+            std::string why;
+            if (c.trust == modpolicy::Trust::OtherVersion && (c.origin == "user" || c.origin == "system")) why = "installed by another version of epubr";
+            else if (openAndValidate(c, why) && start(c, why)) {
+                // it provides the warning dialog, so it cannot be held back by it
+                if (c.trust != modpolicy::Trust::Shipped) note(true, "The platform module " + c.path + " is " + modpolicy::label(c.trust) + " and was loaded without asking");
+                continue;
+            }
+            unusable(c, why);
+        }
     if (!g_platform) {
         std::string where;
         for (auto& d : dirs) where += "\n  " + d.path + "  (" + d.origin + ")";
         fatal = "epubr cannot start: the platform module (" + file + ") was not found or could not be loaded in:" + where +
-                "\n\nReinstall epubr, or restore the modules folder next to the program.";
+                "\n\nRepair or reinstall epubr.";
         for (auto& p : pending) fatal += "\n" + p;
         return false;
     }
     return true;
 }
 
-bool loadRest(std::string& fatal) {
+bool loadRest(std::string& fatal, bool interactive) {
     std::vector<loc::Dir> dirs = loc::moduleDirs();
-    std::string order;
-    for (auto& d : dirs) order += (order.empty() ? "" : "; ") + d.origin + " " + d.path;
+    std::string order, searched;
+    for (auto& d : dirs) { order += (order.empty() ? "" : "; ") + d.origin + " " + d.path; searched += "\n  " + d.path + "  (" + d.origin + ")"; }
     note(false, "Module search order: " + order);
-    loadCandidates(findCandidates(dirs, [](const std::string& n) { return n.rfind("epubr_platform_", 0) != 0; }));
-
     // The user's own plug-in folder (search and format modules only). Off unless the marker file exists or EPUBR_USER_MODULES=1.
     std::string cfg = plat::configDir();
     const char* um = getenv("EPUBR_USER_MODULES");
     bool allow = (um && std::string(um) == "1") || (!cfg.empty() && fs::exists(fs::u8path(cfg + "/allow_user_modules")));
-    if (allow && !cfg.empty()) {
-        int u = 0;
-        auto cands = findCandidates({{cfg + "/modules", "plugins"}}, [](const std::string&) { return true; });
-        for (auto& kv : cands) {
-            for (auto& c : kv.second) {
-                std::string why;
-                EpubrEntryFn entry = openLibrary(c.path, why);
-                const EpubrModuleInfo* mi = entry ? entry(&g_host) : nullptr;
-                if (entry && registerModule(mi, c.path, "plugins", false, true, why)) { ++u; break; }
-                note(true, "Module " + c.path + " (user plug-ins) was not used: " + why);
-            }
-        }
-        if (u) note(false, "User modules folder enabled: " + cfg + "/modules (" + std::to_string(u) + " module(s))");
-    }
-    std::vector<std::string> missing;
-    if (!g_store) missing.push_back("store (epubr_store_*" + std::string(LIB_EXT) + ")");
-    if (g_formats.empty()) missing.push_back("book format (epubr_format_*" + std::string(LIB_EXT) + ")");
-    if (!g_layout) missing.push_back("layout (epubr_layout_*" + std::string(LIB_EXT) + ")");
-    if (!missing.empty()) {
-        fatal = "epubr cannot start: required modules are missing or could not be loaded. Searched:";
-        for (auto& d : dirs) fatal += "\n  " + d.path + "  (" + d.origin + ")";
-        fatal += "\n";
-        for (auto& m : missing) fatal += "\n  - " + m;
-        fatal += "\n\nReinstall epubr, or restore the modules folder next to the program. The log (epubr.log) says why a module was refused.";
-        return false;
-    }
+    auto discover = [&]() {
+        Groups g;
+        findCandidates(g, dirs, [](const std::string& n) { return n.rfind("epubr_platform_", 0) != 0; }, false);
+        if (allow && !cfg.empty()) findCandidates(g, {{cfg + "/modules", "plugins"}}, [](const std::string&) { return true; }, true);
+        return g;
+    };
+    std::vector<Cand> ready;
+    if (!settle(discover, interactive, ready)) { fatal.clear(); return false; }
+    // plug-ins start after the installed modules
+    std::stable_partition(ready.begin(), ready.end(), [](const Cand& c) { return !c.plugin; });
+    startAll(ready);
+    if (missingRequired(fatal, "\nSearched:" + searched)) return false;
     g_ok = true;
     return true;
 }
@@ -396,10 +584,19 @@ void shutdown() {
     // Newest first; each module once. The list is emptied first so a second call (or a call from a shutdown function) does nothing.
     std::vector<Info> done;
     done.swap(g_list);
-    for (auto it = done.rbegin(); it != done.rend(); ++it) if (it->shutdownFn) it->shutdownFn();
+    for (auto it = done.rbegin(); it != done.rend(); ++it) {
+        if (it->shutdownChecked) {
+            int rc = it->shutdownChecked();
+            if (rc != 0) note(true, "Module " + it->name + " reported a problem while shutting down (code " + std::to_string(rc) + ")");
+        } else if (it->shutdownFn) it->shutdownFn();
+    }
 }
 
 bool ready() { return g_ok; }
+bool exitRequested() { return g_exit; }
+bool writeManifest(const std::string& dir, const std::vector<std::string>& files, std::string& err) {
+    return modpolicy::writeManifest(dir, files, EPUBR_APP_VERSION, err);
+}
 const EpubrPlatformApi* platform() { return g_platform; }
 const EpubrStoreApi* store() { return g_store; }
 const EpubrLayoutApi* layout() { return g_layout; }
@@ -434,7 +631,8 @@ std::string folder() { return g_folder; }
 std::string describe() {
     std::string s = "epubr " + std::string(EPUBR_APP_VERSION) + ", module interface " + std::to_string(EPUBR_ABI_MAJOR) + "." + std::to_string(EPUBR_ABI_MINOR) + "\nmodules: " + g_folder + "\n";
     for (auto& m : g_list)
-        s += "  " + m.kind + "  " + m.name + "  v" + std::to_string(m.version) + "  build " + m.build + (m.isStatic ? "  (built in)" : "  " + m.path + "  [" + m.origin + "]") + (m.userFolder ? "  [user folder]" : "") + "\n";
+        s += "  " + m.kind + "  " + m.name + "  v" + std::to_string(m.version) + "  build " + m.build + (m.isStatic ? "  (built in)" : "  " + m.path + "  [" + m.origin + "]") + (m.trust.empty() ? std::string() : "  " + m.trust) + (m.userFolder ? "  [user folder]" : "") + "\n";
+    for (auto& u : g_unused) s += "  not used: " + u + "\n";
     for (auto& n : g_notes) s += "  note: " + n + "\n";
     return s;
 }

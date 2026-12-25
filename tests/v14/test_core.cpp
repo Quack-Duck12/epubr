@@ -68,7 +68,7 @@ int main(int argc, char** argv) {
     fs::remove_all(T); fs::create_directories(T + "/log"); fs::create_directories(T + "/lib/sub");
     elog::init(T + "/log");
     elog::setDebug(true);
-    std::string FX = "epubs/";
+    std::string FX = "generated/books/";
 
     // ================================================================ SHA-256
     printf("[1] SHA-256 of the raw file bytes\n");
@@ -91,7 +91,7 @@ int main(int argc, char** argv) {
     }
     {
         std::string a = T + "/lib/a.epub";
-        fs::copy_file(FX + "alpha-like.epub", a);
+        fs::copy_file(FX + "fonts-adobe-obfuscated.epub", a);
         std::string h0 = sha(a);
         CHECK(h0.size() == 32, "digest is 32 raw bytes");
         fs::rename(a, T + "/lib/renamed.epub");
@@ -104,7 +104,7 @@ int main(int argc, char** argv) {
         CHECK(sha(T + "/lib/copy.epub") == h0, "modified time does not matter");
         std::string d = slurp(T + "/lib/copy.epub"); d[d.size() / 2] ^= 1; spit(T + "/lib/flipped.epub", d);
         CHECK(sha(T + "/lib/flipped.epub") != h0, "one flipped bit inside: different hash");
-        CHECK(sha(FX + "alpha-unused.epub") != h0, "different EPUB contents: different hash");
+        CHECK(sha(FX + "fonts-embedded-but-unused.epub") != h0, "different EPUB contents: different hash");
         CHECK(sha(T + "/lib/does-not-exist.epub").empty(), "missing file: no digest, no crash");
         std::string e; std::string dg;
         CHECK(!hashing::sha256File(T + "/lib", dg, e) , "a directory cannot be hashed (reported, not a crash)");
@@ -227,7 +227,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i <= 40; ++i) { auto sp = pages::seek(m, i / 40.0); double back = pages::at(m, sp.chapter0, sp.frac).fraction; if (std::abs(back - i / 40.0) > 0.12) round = false; }
         CHECK(round, "seek and position agree");
         Epub ep; std::string er;
-        bool ok = ep.load((FX + "alpha-like.epub").c_str(), er, true);
+        bool ok = ep.load((FX + "fonts-adobe-obfuscated.epub").c_str(), er, true);
         CHECK(ok && ep.csizes.size() == 2 && ep.csizes[0] > 0, "an EPUB's chapter sizes inside the archive are read (no text parsing needed)");
         CHECK(pages::total(ep.csizes) >= 2, "its page total counts at least one page per chapter");
     }
@@ -240,41 +240,41 @@ int main(int argc, char** argv) {
         auto restore = [&](Epub& ep, const char* path, std::string& out, std::string& err) { return ep.readFont(path, out, err); };
         std::string out, err;
 
-        { Epub ep; std::string h0 = sha(FX + "alpha-like.epub");
-          CHECK(load("alpha-like", ep), "alpha-like (Adobe, unique-identifier = 2nd dc:identifier) loads");
+        { Epub ep; std::string h0 = sha(FX + "fonts-adobe-obfuscated.epub");
+          CHECK(load("fonts-adobe-obfuscated", ep), "fonts-adobe-obfuscated (Adobe, unique-identifier = 2nd dc:identifier) loads");
           CHECK(restore(ep, "fonts/00001.ttf", out, err) && out == F1, "Adobe: font 1 restored byte for byte");
           CHECK(restore(ep, "fonts/00002.ttf", out, err) && out == F2, "Adobe: font 2 restored byte for byte");
-          CHECK(sha(FX + "alpha-like.epub") == h0, "the original EPUB file is unchanged after reading its fonts");
+          CHECK(sha(FX + "fonts-adobe-obfuscated.epub") == h0, "the original EPUB file is unchanged after reading its fonts");
           CHECK(logHas("2 Adobe-obfuscated, 0 IDPF-obfuscated") && logHas("restored: Adobe obfuscation, key from unique-identifier \"uuid_id\""), "log: encryption.xml detected, key taken from the package's unique-identifier");
         }
-        { Epub ep; load("idpf", ep);
+        { Epub ep; load("fonts-idpf-obfuscated", ep);
           CHECK(restore(ep, "fonts/00001.ttf", out, err) && out == F1, "IDPF (identifier with white space): restored");
           CHECK(restore(ep, "fonts/00002.ttf", out, err) && out == F2, "IDPF: second font restored");
         }
-        { Epub ep; load("idpf-second-id", ep);
+        { Epub ep; load("fonts-idpf-second-identifier", ep);
           CHECK(restore(ep, "fonts/00001.ttf", out, err) && out == F1, "IDPF with unique-identifier naming the second identifier: restored");
           CHECK(logHas("key from unique-identifier \"real\""), "log: the identifier the package names was the one used");
         }
-        { Epub ep; load("wrong-unique-id", ep);
+        { Epub ep; load("fonts-unique-identifier-not-found", ep);
           bool ok = restore(ep, "fonts/00001.ttf", out, err);
           CHECK(ok && out == F1, "unique-identifier names a missing id: another identifier still restores the font");
           CHECK(logHas("matches no dc:identifier id") && logHas("not the package's unique-identifier"), "log: that fallback is reported as a WARN with its cause");
         }
-        { Epub ep; load("bad-key", ep);
+        { Epub ep; load("fonts-wrong-key", ep);
           bool ok = restore(ep, "fonts/00001.ttf", out, err);
           CHECK(!ok && err.find("could not be restored") != std::string::npos && err.find("uuid_id") != std::string::npos, "wrong key: refused, and the reason names the identifier");
         }
-        { Epub ep; load("drm", ep);
+        { Epub ep; load("fonts-drm-encrypted", ep);
           bool ok = restore(ep, "fonts/00001.ttf", out, err);
           CHECK(!ok && err.find("DRM") != std::string::npos, "DRM algorithm: refused, not mangled");
           CHECK(logHas("uses unsupported algorithm http://www.w3.org/2001/04/xmlenc#aes128-cbc"), "log: the unsupported algorithm is named");
         }
-        { Epub ep; load("missing-font", ep);
+        { Epub ep; load("fonts-file-missing", ep);
           bool ok = restore(ep, "fonts/00001.ttf", out, err);
           CHECK(!ok && err.find("is not in the book") != std::string::npos, "missing font file: reported with its path");
           CHECK(ep.findFont("fonts/00001.ttf").empty() && !ep.findFont("fonts/00002.ttf").empty(), "font lookup finds only what the book has");
         }
-        { Epub ep; load("case-mismatch", ep);
+        { Epub ep; load("fonts-path-case-mismatch", ep);
           CHECK(restore(ep, "fonts/00001.ttf", out, err) && out == F1, "encryption.xml path in another letter case: matched and restored");
           CHECK(logHas("different letter case"), "log: the case mismatch is reported");
         }
@@ -288,13 +288,13 @@ int main(int argc, char** argv) {
         std::string dir = T + "/cn dir \xE4\xB9\xA6", p = dir + "/" + cn;
         fs::create_directories(pu::toPath(dir));
         std::error_code ec;
-        fs::copy_file(FX + "alpha-like.epub", pu::toPath(p), ec);
+        fs::copy_file(FX + "fonts-adobe-obfuscated.epub", pu::toPath(p), ec);
         CHECK(!ec && pu::exists(p) && pu::validUtf8(p), "the file exists under its Chinese name and the name is valid UTF-8");
         CHECK(pu::toUtf8(pu::toPath(p)) == p, "path to UTF-8 and back is lossless");
         long long sz = 0, mt = 0;
         CHECK(pu::fileStat(p, sz, mt) && sz > 0 && mt != 0, "size and time can be read");
         std::string d, e;
-        CHECK(hashing::sha256File(p, d, e) && d == sha(FX + "alpha-like.epub"), "the SHA-256 of the Chinese-named file equals the original's");
+        CHECK(hashing::sha256File(p, d, e) && d == sha(FX + "fonts-adobe-obfuscated.epub"), "the SHA-256 of the Chinese-named file equals the original's");
         Epub ep; std::string er;
         CHECK(ep.load(p.c_str(), er) && ep.spine.size() == 2, "the EPUB opens through its Chinese path");
         std::string ar = pu::absolute(p);
@@ -343,7 +343,7 @@ int main(int argc, char** argv) {
 
     printf("[9] pictures are decoded by the program itself, whatever raylib was built with\n");
     {
-        auto rd = [&](const std::string& f) { return slurp("pics/" + f); };
+        auto rd = [&](const std::string& f) { return slurp("generated/pictures/" + f); };
         auto check = [&](const char* name, bool exact, double tol) {
             std::string data = rd(name), ref = rd(std::string(name) + ".rgba"), sz = rd(std::string(name) + ".size");
             int rw = 0, rh = 0; sscanf(sz.c_str(), "%d %d", &rw, &rh);

@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <?define ProductVersion="14.6.0" ?>
   <Package
       Name="epubr"
       Manufacturer="epubr"
-      Version="14.5.1"
+      Version="$(var.ProductVersion)"
       UpgradeCode="a9d5f9e3-0b1d-49aa-80d2-d0de245d20b4"
       Scope="perMachine"
       InstallerVersion="500"
@@ -14,9 +15,38 @@
         Manufacturer="epubr"
         Description="epubr EPUB reader for Windows" />
 
-    <MajorUpgrade
-        Schedule="afterInstallInitialize"
-        DowngradeErrorMessage="A newer version of epubr is already installed." />
+    <!-- Upgrade and rollback. Written out instead of MajorUpgrade, which can only refuse or silently allow a downgrade.
+         Both directions remove the installed version first. Only files a package installed are removed, so modules,
+         themes and fonts that the user added stay. -->
+    <Upgrade Id="a9d5f9e3-0b1d-49aa-80d2-d0de245d20b4">
+      <UpgradeVersion Minimum="0.0.0" IncludeMinimum="yes" Maximum="$(var.ProductVersion)" IncludeMaximum="yes"
+                      Property="OLDERVERSIONFOUND" MigrateFeatures="yes" />
+      <UpgradeVersion Minimum="$(var.ProductVersion)" IncludeMinimum="no" Property="NEWERVERSIONFOUND" />
+    </Upgrade>
+    <Property Id="ALLOWROLLBACK" Secure="yes" />
+    <!-- With the wizard the user is asked below; without it (quiet installs) ALLOWROLLBACK=1 is required. -->
+    <Launch Condition="Installed OR NOT NEWERVERSIONFOUND OR ALLOWROLLBACK = &quot;1&quot; OR UILevel = 5"
+            Message="A newer version of epubr is installed. To roll back without the wizard, add ALLOWROLLBACK=1." />
+    <InstallExecuteSequence>
+      <RemoveExistingProducts After="InstallInitialize" />
+    </InstallExecuteSequence>
+
+    <UI>
+      <Dialog Id="RollbackDlg" Width="370" Height="170" Title="epubr: newer version installed">
+        <Control Id="Text" Type="Text" X="20" Y="15" Width="330" Height="105" NoPrefix="yes"
+                 Text="A newer version of epubr is installed. Do you want to roll back to version [ProductVersion]?&#13;&#10;&#13;&#10;The newer version is removed first. Your library, settings and the modules, themes and fonts you added are kept. An older version may not understand everything a newer one saved, so export a library backup first if in doubt." />
+        <Control Id="Back" Type="PushButton" X="200" Y="140" Width="80" Height="18" Default="yes" Text="Roll back">
+          <Publish Property="ALLOWROLLBACK" Value="1" />
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="285" Y="140" Width="65" Height="18" Cancel="yes" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="RollbackDlg" After="CostFinalize" Condition="NEWERVERSIONFOUND AND NOT Installed" />
+      </InstallUISequence>
+    </UI>
 
     <MediaTemplate EmbedCab="yes" />
     <Icon Id="EpubrIcon" SourceFile="assets\epubr.ico" />
@@ -30,6 +60,7 @@
 
     <Feature Id="Main" Title="epubr" Level="1">
       <ComponentGroupRef Id="ApplicationFiles" />
+      <ComponentGroupRef Id="CoreFiles" />
       <ComponentGroupRef Id="Modules" />
       <ComponentGroupRef Id="BundledThemes" />
       <ComponentGroupRef Id="BundledFonts" />

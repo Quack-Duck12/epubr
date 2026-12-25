@@ -7,12 +7,11 @@ works, how to build, how to write a module) is on the wiki page **Modules**; thi
 
 ```
 epubr(.exe)                              the program: window, drawing, fonts, screens, input
-modules/
-  epubr_platform_win.dll / _linux.so     operating system: dialogs, open a link, folders, DPI, crash hook
-  epubr_store_sqlite                     the library database (SQLite)
-  epubr_format_epub                      opens EPUB books, turns chapters into blocks (lexbor, miniz)
-  epubr_layout_basic                     blocks to positioned lines
-  epubr_search_ecosia / _google / _wiktionary    "Search online": build the address for a word or phrase
+epubr_platform_win.dll / _linux.so       core libraries, next to the program (module.mk: MOD_CORE := yes)
+epubr_store_sqlite                       the library database (SQLite)
+epubr_format_epub                        opens EPUB books (lexbor, miniz)
+epubr_layout_basic                       blocks to positioned lines
+modules/epubr_search_*                   optional modules, including your own
 ```
 
 `epubr --modules-info` lists what was loaded (kind, name, version, build, path and where it was found). The same text goes
@@ -25,7 +24,7 @@ The order is the same on every platform and the first folder that has a file win
 | # | Origin | Modules | Themes, fonts |
 |---|---|---|---|
 | 1 | `override` | `EPUBR_MODULE_DIR` | `EPUBR_RESOURCE_DIR/<themes or fonts>` |
-| 2 | `local` | `modules/` next to the program | `themes/`, `fonts/`, `assets/...` next to the program, or in the source tree |
+| 2 | `local` | the program folder, then `modules/` in it | `themes/`, `fonts/`, `assets/...` next to the program, or in the source tree |
 | 3 | `user` | `%LOCALAPPDATA%\epubr\modules`, `$XDG_DATA_HOME/epubr/modules` or `~/.local/share/epubr/modules` | the same folder with `themes`, `fonts` |
 | 4 | `system` | `%ProgramFiles%\epubr\modules`, `/usr/local/share/epubr/modules`, `/usr/share/epubr/modules` | the same folders |
 
@@ -34,9 +33,8 @@ still finds an installed one. Details:
 
 * A module is identified by its file name (`epubr_store_sqlite.so`). If several folders hold one, the first wins and the later
   copies are reported as "shadowed" in the log and as `note:` lines in `--modules-info`.
-* A module found in the `user` or `system` folder must have been built for exactly the same program version (the build
-  string in its descriptor) or it is refused and logged. Files in the `local` and `override` folders are trusted (a
-  development build) but a version difference is logged.
+* A module found in the `user` or `system` folder must have been built for exactly the same program version or it is
+  refused and logged.
 * Themes and fonts that **you** put in your settings folder (`%APPDATA%\epubr\themes`, `~/.config/epubr/themes`, likewise
   `fonts`) always win over the bundled ones, as before; the four tiers above only decide which *bundled* copy is used.
 * A folder is only used if it is a real folder; only regular files named `epubr_<name>.<dll|so>` are considered, and every
@@ -49,6 +47,33 @@ are never accepted from there.
 
 Other environment variables for development: `EPUBR_PLATFORM=null` (use the test platform module, `make
 modules/epubr_platform_null.so`).
+
+## Which modules are loaded without asking
+
+The program folder and each modules folder have an `epubr.manifest`, written by `make` and the release scripts, with the SHA-256 of every shipped
+file. Before a module is opened it is compared with that record:
+
+| State | Meaning |
+|---|---|
+| shipped | listed, same checksum, same version: loaded |
+| modified | listed, but the file has changed |
+| other version | written by another epubr version (in `user` / `system` folders such a copy is simply skipped) |
+| external | not listed, no record, or from your own modules folder |
+
+For the last three, a warning offers to load them this time, load them and remember, remove them (after a confirmation)
+or exit. Nothing of such a file is run before you choose. A remembered choice is stored in `module_acks.txt` in the
+settings folder and applies to that name and checksum only. `--modules-info` and `--help` never ask and never load them.
+If you build a module yourself and copy it into `modules/`, you will be asked once.
+
+The record detects changed and foreign files. It is **not** a signature: whoever can write to the modules folder can also
+rewrite it. The platform module shows the warning, so it is loaded even when it does not match (the log says so).
+
+## Dependencies, start and shutdown (module interface 1.1)
+
+A descriptor may end with `init`, `shutdown_checked`, `deps` and `n_deps` (older 1.0 descriptors still load). Modules start
+after the modules they depend on (name and `module_version` range; optional dependencies may be absent). A module with a
+missing dependency, a cycle or a failing `init` is not used, nor is anything that requires it. Shutdown runs in reverse
+order; a non-zero `shutdown_checked` result is logged. The bundled modules declare no dependencies.
 
 ## What the program needs
 
@@ -105,7 +130,7 @@ order of registration**. A refused module is never shut down, and neither is one
     make STATIC_MODULES=1     one single executable with the modules built in (tests, debugging)
     make test                 build the single-executable configuration and run the tests (Linux)
     make print-modules        the modules a normal build makes (what the release scripts package)
-    make modules/epubr_platform_null.so    the test platform module (.dll on Windows)
+    make epubr_platform_null.so    the test platform module (.dll on Windows)
 
 **Adding a module = adding a folder.** Every folder directly under `modules_src/` that contains `.cpp` or `.c` files (at any
 depth) is a module (`modules_src/common` holds helpers and is not one). It is found, compiled and linked into

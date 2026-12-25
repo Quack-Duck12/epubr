@@ -17,7 +17,7 @@ size_t buildUrl(const char* term, char* out, size_t cap) {
     return strout::put("https://www.google.com/search?q=" + urlenc::query(q), out, cap);
 }
 const EpubrSearchApi API = {sizeof(EpubrSearchApi), "google", "Google (define ...)", "web", buildUrl};
-const EpubrModuleInfo INFO = {sizeof(EpubrModuleInfo), EPUBR_ABI_MAJOR, EPUBR_ABI_MINOR, 1, "search_google", EPUBR_KIND_SEARCH, EPUBR_VERSION, &API, nullptr};
+const EpubrModuleInfo INFO = {sizeof(EpubrModuleInfo), EPUBR_ABI_MAJOR, EPUBR_ABI_MINOR, 1, "search_google", EPUBR_KIND_SEARCH, EPUBR_VERSION, &API, nullptr, nullptr, nullptr, nullptr, 0};
 }  // namespace
 
 EPUBR_MODULE_ENTRY(search_google)(const EpubrHostApi* host) {

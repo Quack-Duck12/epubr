@@ -4,7 +4,7 @@
 P=${1:-$(cd "$(dirname "$0")/../.."; pwd)}
 fails=0
 v=$(sed -n 's/^#define EPUBR_VERSION "\(.*\)"$/\1/p' "$P/include/epubr/version.h" | head -1)
-w=$(awk '/<Package/{f=1} f&&/Version="/{match($0,/Version="[^"]*"/); print substr($0,RSTART+9,RLENGTH-10); exit}' "$P/installer/Package.wxs")
+w=$(sed -n 's/.*<?define ProductVersion="\([^"]*\)".*/\1/p' "$P/installer/Package.wxs" | head -1)
 if [ -z "$v" ] || [ "$v" != "$w" ]; then echo "  FAIL: version.h says '$v' but Package.wxs says '$w'"; fails=$((fails+1)); fi
 if grep -nE "\\\$Version *= *'[0-9]|^VERSION=\"[0-9]" "$P/installer/build.ps1" "$P/installer/build-linux.sh"; then echo "  FAIL: a release script has a hard-coded default version"; fails=$((fails+1)); fi
 grep -q "version.h" "$P/installer/build.ps1" && grep -q "version.h" "$P/installer/build-linux.sh" || { echo "  FAIL: a release script does not read version.h"; fails=$((fails+1)); }

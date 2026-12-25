@@ -145,7 +145,7 @@ size_t s_explain(char* out, size_t cap) { return put(store::explainHashLookup(),
 const EpubrStoreApi API = {sizeof(EpubrStoreApi), s_open, s_close, s_isOpen, s_path, s_loadAll, s_freeLoaded, s_txBegin, s_txFail, s_txEnd,
                            s_saveBook, s_removeBook, s_saveMarks, s_saveIgnored, s_saveSettings, s_clear, s_prune, s_export, s_isLibraryFile,
                            s_count, s_findIds, s_explain};
-const EpubrModuleInfo INFO = {sizeof(EpubrModuleInfo), EPUBR_ABI_MAJOR, EPUBR_ABI_MINOR, 1, "store_sqlite", EPUBR_KIND_STORE, EPUBR_VERSION, &API, nullptr};
+const EpubrModuleInfo INFO = {sizeof(EpubrModuleInfo), EPUBR_ABI_MAJOR, EPUBR_ABI_MINOR, 1, "store_sqlite", EPUBR_KIND_STORE, EPUBR_VERSION, &API, nullptr, nullptr, nullptr, nullptr, 0};
 
 }  // namespace
 

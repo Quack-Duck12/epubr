@@ -61,22 +61,22 @@ int main() {
     InitWindow(700, 900, "fonttest");
     Fonts F; std::string err;
     if (!F.init(err)) { printf("init: %s\n", err.c_str()); return 2; }
-    const char* D = "epubs/";
+    const char* D = "generated/";
     auto P = [&](const char* n) { return std::string(D) + n + ".epub"; };
 
     Opened a, b, c;
     printf("[1] no embedded fonts\n");
-    openBook(F, P("t1-nofonts").c_str(), a);
+    openBook(F, P("no-embedded-fonts").c_str(), a);
     CHECK(F.bookFamilyCount() == 0 && F.bookFaceCount() == 0, "no book families registered");
 
     printf("[2] one TTF\n");
-    openBook(F, P("t2-onettf").c_str(), a);
+    openBook(F, P("single-truetype-font").c_str(), a);
     CHECK(F.bookFamilyCount() == 1 && F.bookFaceCount() == 1, "1 family, 1 face");
     CHECK(F.bookFamily("alpha") == 1 && F.bookFamily("nope") == 0, "family lookup by lower-case name");
     unsigned long long h2 = frameHash(F, a.lays[0]);
 
     printf("[3] multiple families / faces\n");
-    openBook(F, P("t3-multi").c_str(), b);
+    openBook(F, P("multiple-font-families").c_str(), b);
     printf("      families=%zu faces=%zu\n", F.bookFamilyCount(), F.bookFaceCount());
     CHECK(F.bookFamilyCount() == 6 && F.bookFamily("ghost") == 0, "alpha, beta, gamma two, epsilon, delta, zeta registered; the commented-out ghost is not");
     unsigned long long h3 = frameHash(F, b.lays[0]);
@@ -89,12 +89,12 @@ int main() {
     CHECK(F.pickFaceUidForTest(alpha, 0) != F.pickFaceUidForTest(alpha, 1) && F.pickFaceUidForTest(alpha, 2) != F.pickFaceUidForTest(alpha, 3), "four distinct faces for regular/bold/italic/bold-italic");
 
     printf("[4] switching books reuses face ids: rendering must not depend on history\n");
-    openBook(F, P("t2-onettf").c_str(), a);       // face uid 8 now = FreeMono regular
-    openBook(F, P("t7-woff-otf").c_str(), c);     // uid 8.. = other fonts
-    openBook(F, P("t3-multi").c_str(), b);        // and back
+    openBook(F, P("single-truetype-font").c_str(), a);       // face uid 8 now = FreeMono regular
+    openBook(F, P("woff-and-opentype-fonts").c_str(), c);     // uid 8.. = other fonts
+    openBook(F, P("multiple-font-families").c_str(), b);        // and back
     unsigned long long h3b = frameHash(F, b.lays[0]);
     CHECK(h3 == h3b, "t3 draws pixel-identical after visiting t2 and t7");
-    openBook(F, P("t2-onettf").c_str(), a);
+    openBook(F, P("single-truetype-font").c_str(), a);
     CHECK(frameHash(F, a.lays[0]) == h2, "t2 draws pixel-identical after visiting t3");
 
     printf("[5] release on close\n");
@@ -104,14 +104,14 @@ int main() {
 
     printf("[6] 'Use the book's fonts' off\n");
     g_on = false;
-    openBook(F, P("t3-multi").c_str(), b);
+    openBook(F, P("multiple-font-families").c_str(), b);
     CHECK(F.bookFamilyCount() == 0, "nothing loaded while disabled");
     bool anyFam = false; for (auto& w : b.lays[0].words) if (w.fam) anyFam = true;
     CHECK(!anyFam, "no run uses an embedded family");
     g_on = true;
 
     printf("[7] layout words carry the family; wrapping uses the same face as drawing\n");
-    openBook(F, P("t3-multi").c_str(), b);
+    openBook(F, P("multiple-font-families").c_str(), b);
     int checked = 0, bad = 0;
     for (auto& ln : b.lays[0].lines) {
         if (ln.kind) continue;
@@ -124,7 +124,7 @@ int main() {
     printf("      %d adjacent word pairs checked\n", checked);
     CHECK(checked > 50 && bad == 0, "no word overlaps its successor (measured with the face it is drawn with)");
     printf("[8] every other fixture, incl. malformed fonts\n");
-    for (const char* n : {"t4-obf-idpf", "t5-obf-adobe", "t6-bad", "t8-subset"}) {
+    for (const char* n : {"idpf-obfuscated-fonts", "adobe-obfuscated-fonts", "broken-and-unsupported-fonts", "subset-font-missing-glyphs"}) {
         Opened o;
         bool ok = openBook(F, P(n).c_str(), o);
         if (ok) frameHash(F, o.lays[0]);

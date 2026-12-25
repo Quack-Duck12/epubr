@@ -14,6 +14,16 @@ enum {
     EPUBR_PLAT_SCAN_ROOT_BOOKS = 2 /* /Books is scanned as well as ~/Books */
 };
 
+/* One module the user is asked about. All text is UTF-8. */
+typedef struct EpubrModuleWarning {
+    const char* name;
+    const char* reason;
+    const char* path;
+    const char* sha256;
+} EpubrModuleWarning;
+/* module_warning results. UNAVAILABLE: no dialog could be shown (nothing is loaded). */
+enum { EPUBR_WARN_UNAVAILABLE = 0, EPUBR_WARN_CONTINUE = 1, EPUBR_WARN_REMOVE = 2, EPUBR_WARN_EXIT = 3 };
+
 typedef struct EpubrPlatformApi {
     uint32_t struct_size;
     const char* os_name;          /* "Windows", "Linux/Unix" */
@@ -42,6 +52,10 @@ typedef struct EpubrPlatformApi {
     /* time and crashes */
     void (*local_time)(int64_t t, int* fields9);                         /* sec, min, hour, mday, mon, year-1900, wday, yday, isdst */
     void (*install_crash_handler)(void (*report)(const char* what));
+
+    /* 1.1. remove has n zeroed entries: set those to delete (with REMOVE). remember: set with CONTINUE. */
+    int (*module_warning)(const EpubrModuleWarning* items, uint32_t n, uint8_t* remove, int* remember);
+    int (*confirm)(const char* title, const char* text);                  /* 1 = yes */
 } EpubrPlatformApi;
 
 #define EPUBR_PLATFORM_API_MIN_SIZE EPUBR_FIELD_END(EpubrPlatformApi, install_crash_handler)

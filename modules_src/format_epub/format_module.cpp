@@ -115,7 +115,7 @@ void f_freeChapter(const EpubrChapterC* c) {
 }
 
 const EpubrFormatApi API = {sizeof(EpubrFormatApi), ".epub", f_open, f_close, f_info, f_read, f_readFont, f_findFont, f_loadChapter, f_freeChapter, f_freeBytes};
-const EpubrModuleInfo INFO = {sizeof(EpubrModuleInfo), EPUBR_ABI_MAJOR, EPUBR_ABI_MINOR, 1, "format_epub", EPUBR_KIND_FORMAT, EPUBR_VERSION, &API, nullptr};
+const EpubrModuleInfo INFO = {sizeof(EpubrModuleInfo), EPUBR_ABI_MAJOR, EPUBR_ABI_MINOR, 1, "format_epub", EPUBR_KIND_FORMAT, EPUBR_VERSION, &API, nullptr, nullptr, nullptr, nullptr, 0};
 
 }  // namespace
 

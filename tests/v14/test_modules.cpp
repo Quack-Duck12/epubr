@@ -1,5 +1,5 @@
 // The module interfaces: descriptors, the platform, the search modules, the store, the format and the layout module.
-// Runs with every module built in. Usage: test_modules <fixture dir with idpf.epub>
+// Runs with every module built in. Usage: test_modules <fixture dir with fonts-idpf-obfuscated.epub>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -25,7 +25,7 @@ static std::string url(const EpubrSearchApi* s, const char* term) {
 int main(int argc, char** argv) {
     setenv("EPUBR_PLATFORM", "null", 1);              // no dialogs, no browser, a fixed clock
     setenv("EPUBR_TEST_CONFIG", "/tmp/epubr-modules-test", 1);
-    std::string fx = argc > 1 ? argv[1] : "tests/v14/epubs";
+    std::string fx = argc > 1 ? argv[1] : "tests/v14/generated/books";
     std::string f;
     if (!modules::loadPlatform(f) || !modules::loadRest(f)) { printf("load failed: %s\n", f.c_str()); return 1; }
     elog::init("/tmp/epubr-modules-test");
@@ -123,7 +123,7 @@ int main(int argc, char** argv) {
     {
         Epub ep;
         std::string e;
-        CHECK(ep.load((fx + "/idpf.epub").c_str(), e));
+        CHECK(ep.load((fx + "/fonts-idpf-obfuscated.epub").c_str(), e));
         CHECK(!ep.title.empty() && !ep.spine.empty() && ep.sizes.size() == ep.spine.size() && ep.csizes.size() == ep.spine.size());
         std::string data;
         CHECK(ep.read(ep.spine[0], data) && !data.empty());
@@ -201,7 +201,7 @@ int main(int argc, char** argv) {
         CHECK(loc::resourceDirs("no-such-folder").empty());              // only folders that exist are returned
         setenv("EPUBR_MODULE_DIR", (base + "/mods").c_str(), 1);
         auto m = loc::moduleDirs();
-        CHECK(m.size() >= 3 && m[0].origin == "override" && m[1].origin == "local" && m[2].origin == "user");
+        CHECK(m.size() >= 5 && m[0].origin == "override" && m[1].origin == "local" && m[2].origin == "local" && m[3].origin == "user");   // program folder, then modules/
         CHECK(m.back().origin == "system");
         unsetenv("EPUBR_RESOURCE_DIR"); unsetenv("EPUBR_MODULE_DIR");
     }

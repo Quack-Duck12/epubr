@@ -12,6 +12,13 @@ void raylibLog(int level, const char* text, va_list args) {
 }
 
 int main(int argc0, char** argv0) {
+    // Build step, handled before any module is loaded: record the module files of a folder as shipped.
+    if (argc0 >= 3 && std::string(argv0[1]) == "--write-module-manifest") {
+        std::string err;
+        if (modules::writeManifest(argv0[2], std::vector<std::string>(argv0 + 3, argv0 + argc0), err)) return 0;
+        fprintf(stderr, "%s\n", err.c_str());
+        return 1;
+    }
     std::string fatal;
     if (!modules::loadPlatform(fatal)) { modules::showFatal(fatal); return 1; }   // the log needs the platform module (folders, time)
     elog::init(configDir());
@@ -29,7 +36,11 @@ int main(int argc0, char** argv0) {
         elog::error("Unhandled exception, epubr is closing: " + what + " | last steps: " + elog::crumbs());
         std::abort();
     });
-    if (!modules::loadRest(fatal)) { elog::error(fatal); modules::showFatal(fatal); modules::shutdown(); return 1; }   // the modules that did load are shut down too
+    bool interactive = true;
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--modules-info" || std::string(argv[i]) == "--help" || std::string(argv[i]) == "-h") interactive = false;
+    if (!modules::loadRest(fatal, interactive)) {
+        if (modules::exitRequested()) { modules::shutdown(); return 0; } elog::error(fatal); modules::showFatal(fatal); modules::shutdown(); return 1; }   // the modules that did load are shut down too
     elog::info(modules::describe());
     std::string file, shotPanel, shotFind;
     int shotChap = -1, shotTheme = -1, shotDim = -1;

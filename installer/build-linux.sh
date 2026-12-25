@@ -72,9 +72,13 @@ fi
 # without editing this script. The program loads them from the modules folder next to the executable; a release without
 # one of them cannot start, so a missing library stops the build.
 REQUIRED_MODULES="$(make -s -C "$ROOT" print-modules)"
-[ -n "$REQUIRED_MODULES" ] || { echo "The makefile reported no modules (make print-modules)." >&2; exit 1; }
+CORE="$(make -s -C "$ROOT" print-core)"
+OPTIONAL=""
+for m in $REQUIRED_MODULES; do case " $CORE " in *" $m "*) ;; *) OPTIONAL="$OPTIONAL $m" ;; esac; done
+[ -n "$CORE" ] || { echo "The makefile reported no modules (make print-modules)." >&2; exit 1; }
 for m in $REQUIRED_MODULES; do
-    [ -f "$ROOT/modules/epubr_$m.so" ] || { echo "Module not found: modules/epubr_$m.so. Run make (it builds the modules too) or omit --skip-compile." >&2; exit 1; }
+    case " $CORE " in *" $m "*) f="epubr_$m.so" ;; *) f="modules/epubr_$m.so" ;; esac
+    [ -f "$ROOT/$f" ] || { echo "Module not found: $f. Run make (it builds the modules too) or omit --skip-compile." >&2; exit 1; }
 done
 
 if [ "$NO_DEB" -eq 0 ] && ! command -v dpkg-deb >/dev/null 2>&1; then
@@ -102,10 +106,24 @@ mkdir -p "$STAGE"
 install -m 755 "$EXE" "$STAGE/epubr"
 strip "$STAGE/epubr" 2>/dev/null || true
 mkdir -p "$STAGE/modules"
-for m in $REQUIRED_MODULES; do
-    install -m 755 "$ROOT/modules/epubr_$m.so" "$STAGE/modules/epubr_$m.so"
-    strip --strip-unneeded "$STAGE/modules/epubr_$m.so" 2>/dev/null || true
-done
+# core libraries next to the program, optional modules in modules/
+for m in $CORE; do install -m 755 "$ROOT/epubr_$m.so" "$STAGE/epubr_$m.so"; done
+for m in $OPTIONAL; do install -m 755 "$ROOT/modules/epubr_$m.so" "$STAGE/modules/epubr_$m.so"; done
+for f in "$STAGE"/epubr_*.so "$STAGE"/modules/epubr_*.so; do [ -f "$f" ] && strip --strip-unneeded "$f" 2>/dev/null || true; done
+# Record the shipped files (after stripping: the checksums are of the files as installed), then check that the staged
+# program accepts every one of them without asking. A temporary HOME keeps the builder's own settings out of it.
+"$STAGE/epubr" --write-module-manifest "$STAGE" $(cd "$STAGE" && ls epubr_*.so)
+"$STAGE/epubr" --write-module-manifest "$STAGE/modules" $(cd "$STAGE/modules" && ls)
+CHECK_HOME="$(mktemp -d)"
+if ! INFO="$(HOME="$CHECK_HOME" XDG_CONFIG_HOME="$CHECK_HOME" XDG_DATA_HOME="$CHECK_HOME" "$STAGE/epubr" --modules-info 2>&1)" \
+    || ! printf '%s' "$INFO" | grep -q "^epubr $VERSION," \
+    || printf '%s' "$INFO" | grep -qE "not used:|  (modified|external|other version)$"; then
+    printf '%s\n' "$INFO" >&2
+    echo "Release check failed: the staged program is not version $VERSION or did not accept its own modules." >&2
+    rm -rf "$CHECK_HOME"
+    exit 1
+fi
+rm -rf "$CHECK_HOME"
 for f in LICENSE LICENSE-miniz LICENSE-lexbor LICENSE-picosha2 LICENSE-tinycthread NOTICE-lexbor; do
     cp "$ROOT/$f" "$STAGE/"
 done
@@ -146,21 +164,36 @@ refresh() {
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS" 2>/dev/null || true
     command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t "$PREFIX/share/icons/hicolor" 2>/dev/null || true
 }
+# Only files that epubr itself installed are ever replaced or removed (listed in installed-files). Modules, themes and
+# fonts that you added stay where they are.
+LIST="$SHARE/installed-files"
+remove_installed() {
+    if [ -f "$LIST" ]; then
+        while IFS= read -r f; do [ -n "$f" ] && rm -f "$SHARE/$f"; done < "$LIST"
+        rm -f "$LIST"
+    fi
+    # files an earlier release (without a list) put in modules/ and that now live next to the program
+    for f in platform_linux store_sqlite format_epub layout_basic; do rm -f "$SHARE/modules/epubr_$f.so"; done
+}
 if [ "${1:-}" = "--uninstall" ]; then
-    rm -rf "$SHARE" "$BIN/epubr" "$APPS/epubr.desktop" "$ICONS/epubr.png"
+    remove_installed
+    rm -f "$BIN/epubr" "$APPS/epubr.desktop" "$ICONS/epubr.png"
+    for d in modules themes fonts; do rmdir "$SHARE/$d" 2>/dev/null || true; done
+    rmdir "$SHARE" 2>/dev/null || echo "Files you added were kept in $SHARE."
     refresh
     echo "epubr removed from $PREFIX. Your library in ~/.config/epubr was kept."
     exit 0
 fi
 mkdir -p "$SHARE" "$BIN" "$APPS" "$ICONS"
-cp "$HERE/epubr" "$SHARE/epubr"
+remove_installed
+(cd "$HERE" && find . -type f ! -name install.sh ! -name epubr.desktop ! -name epubr.png | sed 's|^\./||') > "$LIST.new"
+while IFS= read -r f; do
+    mkdir -p "$SHARE/$(dirname "$f")"
+    rm -f "$SHARE/$f"
+    cp "$HERE/$f" "$SHARE/$f"
+done < "$LIST.new"
+mv "$LIST.new" "$LIST"
 chmod 755 "$SHARE/epubr"
-for d in modules themes fonts; do
-    if [ -d "$HERE/$d" ]; then rm -rf "$SHARE/$d"; cp -r "$HERE/$d" "$SHARE/$d"; fi
-done
-for f in LICENSE LICENSE-miniz LICENSE-lexbor LICENSE-picosha2 LICENSE-tinycthread NOTICE-lexbor; do
-    [ -f "$HERE/$f" ] && cp "$HERE/$f" "$SHARE/"
-done
 ln -sf "$SHARE/epubr" "$BIN/epubr"
 cp "$HERE/epubr.png" "$ICONS/epubr.png"
 sed "s|^Exec=.*|Exec=$SHARE/epubr %F|" "$HERE/epubr.desktop" > "$APPS/epubr.desktop"
@@ -193,6 +226,7 @@ if [ "$NO_DEB" -eq 0 ]; then
     for d in modules themes fonts; do
         [ -d "$STAGE/$d" ] && cp -r "$STAGE/$d" "$DEBROOT/usr/share/epubr/$d"
     done
+    cp "$STAGE"/epubr_*.so "$STAGE/epubr.manifest" "$DEBROOT/usr/share/epubr/"
     for f in LICENSE LICENSE-miniz LICENSE-lexbor LICENSE-picosha2 LICENSE-tinycthread NOTICE-lexbor; do
         cp "$STAGE/$f" "$DEBROOT/usr/share/doc/epubr/"
     done
@@ -230,6 +264,7 @@ if [ "$NO_APPIMAGE" -eq 0 ]; then
     for d in modules themes fonts; do
         [ -d "$STAGE/$d" ] && cp -r "$STAGE/$d" "$APPDIR/usr/bin/$d"
     done
+    cp "$STAGE"/epubr_*.so "$STAGE/epubr.manifest" "$APPDIR/usr/bin/"
     for f in LICENSE LICENSE-miniz LICENSE-lexbor LICENSE-picosha2 LICENSE-tinycthread NOTICE-lexbor; do
         cp "$STAGE/$f" "$APPDIR/usr/share/doc/epubr/"
     done
