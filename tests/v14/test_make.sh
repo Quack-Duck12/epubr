@@ -69,6 +69,18 @@ check "core: moved next to the program" "$([ -e epubr_zz_stamptest.so ] && [ ! -
 check "core: old entry removed" "$(listed modules zz_stamptest)/$(listed . zz_stamptest)" 0/1
 printf 'MOD_OS := Windows\n' > $Z/module.mk; mk module >/dev/null
 check "other platform: stale copy removed" "$([ -e epubr_zz_stamptest.so ] || echo gone)" gone
+# ---- mistakes in module.mk are reported
+bad() { printf '%b\n' "$2" > $Z/module.mk; out=$(mk module-info); check "$1: fails" "$?" 2; check "$1: says why" "$(echo "$out" | grep -c "zz_stamptest/module.mk: .*$3")" 1; }
+bad "misspelt setting" 'MOD_LIB := sqlite' 'unknown setting MOD_LIB'
+bad "MOD_CORE" 'MOD_CORE := true' 'MOD_CORE must be yes or no'
+bad "MOD_DEFAULT empty" 'MOD_DEFAULT :=' 'MOD_DEFAULT must be yes or no'
+bad "MOD_OS case" 'MOD_OS := windows' 'unknown MOD_OS value'
+bad "MOD_SHARE missing" 'MOD_SHARE := nothing/here.cpp' 'file not found'
+bad "MOD_SHARE type" 'MOD_SHARE := README.md' '.c and .cpp files only'
+bad "MOD_LIBS word" 'MOD_LIBS := sqllite' 'unknown MOD_LIBS word'
+printf 'MOD_CORE := no   # a comment\nMOD_OS := Linux Windows\nMOD_LIBS := -lm sqlite\n' > $Z/module.mk
+mk module-info >/dev/null; check "valid settings are accepted" "$?" 0
+printf 'MOD_CORE := maybe\n' > $Z/module.mk; mk -n clean >/dev/null; check "clean still works with a broken module.mk" "$?" 0
 cleanz
 sleep 1; touch modules_src/common/urlenc.h; out=$(mk module)
 check "shared header: its users rebuild" "$(built search_google.cpp)" 1

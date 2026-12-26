@@ -230,3 +230,18 @@ module's entry in `epubr.manifest`. `module-clean` only removes files named afte
 Builds run in parallel on all processors by default. `make JOBS=2` or `make -j2` uses fewer (`JOBS=1` is serial). Goals combined with a cleanup, such as `make clean build`, run one after the other.
 
 Builds run one job per processor by default. Use `make JOBS=2` (or `-j2`) for fewer, for example if memory runs short.
+
+Settings used for each build are recorded in `obj/`, so changing compiler flags, `MOD_LIBS` or `MOD_SHARE` rebuilds what they affect.
+GNU make 4.2 or newer is needed.
+
+## `module.mk` reference
+
+| Setting | Values | Default |
+|---|---|---|
+| `MOD_OS` | any of `Windows` `Linux` `macOS` | all |
+| `MOD_DEFAULT` | `yes` or `no` (built only on request) | `yes` |
+| `MOD_CORE` | `yes` (installed next to the program) or `no` (in `modules/`) | `no` |
+| `MOD_SHARE` | extra `.c` / `.cpp` files, paths from the project root | none |
+| `MOD_LIBS` | `lexbor`, `sqlite`, linker flags, or library files | none |
+
+A wrong value, a missing file or an unknown `MOD_` name stops the build with a message naming the module.

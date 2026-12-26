@@ -220,6 +220,23 @@ MOD_BASE := $(MODSRC)/common/module_support.cpp $(MODSRC)/common/log_shim.cpp $(
 MOD_CANDIDATES := $(patsubst $(MODSRC)/%/,%,$(wildcard $(MODSRC)/*/))
 ALL_MODS := $(sort $(foreach m,$(filter-out common,$(MOD_CANDIDATES)),$(if $(call rwildcard,$(MODSRC)/$(m),*.cpp) $(call rwildcard,$(MODSRC)/$(m),*.c),$(m))))
 
+# ---- module.mk checks: a mistake is reported, never silently ignored. Goals that build nothing skip them, so that a
+# broken module.mk cannot stop "make clean".
+VALIDATE := $(filter-out clean clean-output purge help info,$(or $(MAKECMDGOALS),all))
+MOD_KNOWN := $(filter MOD_%,$(.VARIABLES)) MOD_SHARE MOD_LIBS MOD_OS MOD_DEFAULT MOD_CORE MOD_KNOWN
+mod_error = $(error $(MODSRC)/$(1)/module.mk: $(2))
+check_yes_no = $(if $(filter-out 1,$(words $($(2))))$(filter-out yes no,$($(2))),$(call mod_error,$(1),$(2) must be yes or no (it is "$($(2))")))
+check_share = $(if $(filter %.c %.cpp,$(2)),$(if $(wildcard $(2)),,$(call mod_error,$(1),MOD_SHARE file not found: $(2) (paths start at the project root))),$(call mod_error,$(1),MOD_SHARE takes .c and .cpp files only: $(2)))
+check_lib = $(if $(wildcard $(2)),,$(call mod_error,$(1),unknown MOD_LIBS word "$(2)" (use lexbor or sqlite or a linker flag such as -lm or a library file)))
+define check_module
+$(if $(filter-out $(MOD_KNOWN),$(filter MOD_%,$(.VARIABLES))),$(call mod_error,$(1),unknown setting $(filter-out $(MOD_KNOWN),$(filter MOD_%,$(.VARIABLES))) (the settings are MOD_OS MOD_DEFAULT MOD_CORE MOD_SHARE MOD_LIBS)))
+$(call check_yes_no,$(1),MOD_DEFAULT)
+$(call check_yes_no,$(1),MOD_CORE)
+$(if $(filter-out Windows Linux macOS,$(MOD_OS)),$(call mod_error,$(1),unknown MOD_OS value "$(filter-out Windows Linux macOS,$(MOD_OS))" (use Windows Linux macOS; case matters)))
+$(foreach f,$(MOD_SHARE),$(call check_share,$(1),$(f)))
+$(if $(filter -framework,$(MOD_LIBS)),,$(foreach l,$(filter-out lexbor sqlite -%,$(MOD_LIBS)),$(call check_lib,$(1),$(l))))
+endef
+
 define LOAD_MODULE
 MOD_SHARE :=
 MOD_LIBS :=
@@ -227,6 +244,7 @@ MOD_OS :=
 MOD_DEFAULT := yes
 MOD_CORE := no
 -include $(MODSRC)/$(1)/module.mk
+$$(if $$(VALIDATE),$$(call check_module,$(1)))
 mod_$(1)_CPP := $$(sort $$(call rwildcard,$(MODSRC)/$(1),*.cpp))
 mod_$(1)_C := $$(sort $$(call rwildcard,$(MODSRC)/$(1),*.c))
 mod_$(1)_SHARE := $$(MOD_SHARE)
