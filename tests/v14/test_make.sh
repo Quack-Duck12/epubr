@@ -36,6 +36,42 @@ rm -f epubr; mk -j4 module >/dev/null
 check "builds without the program" "$([ -e epubr ] || echo absent)" absent
 check "core libraries recorded" "$(listed . store_sqlite)" 1
 mk >/dev/null
-check "program accepts what make module built" "$(HOME=$(mktemp -d) ./epubr --modules-info 2>&1 | grep -c 'approval')" 0
+check "a bare make builds the program" "$([ -x epubr ] && echo yes)" yes
+info=$(HOME=$(mktemp -d) ./epubr --modules-info 2>&1); check "program runs" "$?" 0
+check "program accepts what make module built" "$(echo "$info" | grep -c approval)" 0
+
+# ---- incremental builds, with a throwaway module so no real source is edited
+Z=modules_src/zz_stamptest; G=tests/v14/generated/stamp
+cleanz() { rm -rf "$Z" "$G" obj/Linux/release/m_zz_stamptest obj/Linux/release/mods/epubr_zz_stamptest.so epubr_zz_stamptest.so modules/epubr_zz_stamptest.so; }
+trap 'cleanz; make -s STATIC_MODULES= module >/dev/null 2>&1' EXIT
+cleanz; mkdir -p "$Z/inc" "$G"
+printf '#include "inc/z.h"\nint z_c(void) { return Z_VALUE; }\n' > $Z/a.c
+printf '#define Z_VALUE 1\n' > $Z/inc/z.h
+printf 'int z_cpp() { return 1; }\n' > $Z/b.cpp
+printf 'int z_extra() { return 2; }\n' > $G/extra.cpp
+one() { mk module MODULE=zz_stamptest "$@"; }
+built() { echo "$out" | grep -cE "Compiling .*$1"; }
+linked() { echo "$out" | grep -c "Linking module"; }
+one >/dev/null
+out=$(one); check "nothing changed: nothing built" "$(built .)/$(linked)" 0/0
+printf '# a comment\n' > $Z/module.mk; out=$(one); check "comment in module.mk: nothing built" "$(built .)/$(linked)" 0/0
+printf 'MOD_LIBS := -lm\n' > $Z/module.mk; out=$(one); check "MOD_LIBS: relinked, not recompiled" "$(built .)/$(linked)" 0/1
+printf 'MOD_SHARE := %s/extra.cpp\n' $G > $Z/module.mk; out=$(one); check "MOD_SHARE added: compiled" "$(built extra.cpp)" 1
+check "MOD_SHARE added: relinked" "$(linked)" 1
+: > $Z/module.mk; out=$(one); check "MOD_SHARE removed: relinked" "$(linked)" 1
+sleep 1; printf '#define Z_VALUE 3\n' > $Z/inc/z.h; out=$(one); check "header changed: only its user" "$(built a.c)/$(built b.cpp)" 1/0
+out=$(one CUSTOM_FLAGS=-DLEXBOR_STATIC); check "flags changed: recompiled" "$(built b.cpp)" 1
+mk -n module MODULE=zz_stamptest CUSTOM_FLAGS=-DPROBE >/dev/null
+out=$(one CUSTOM_FLAGS=-DPROBE); check "a dry run records nothing" "$(built b.cpp)" 1
+mk --no-print-directory module MODULE=zz_stamptest >/dev/null; out=$(one); check "long options still record" "$(built .)" 0
+printf 'MOD_CORE := yes\n' > $Z/module.mk; one >/dev/null
+check "core: moved next to the program" "$([ -e epubr_zz_stamptest.so ] && [ ! -e modules/epubr_zz_stamptest.so ] && echo yes)" yes
+check "core: old entry removed" "$(listed modules zz_stamptest)/$(listed . zz_stamptest)" 0/1
+printf 'MOD_OS := Windows\n' > $Z/module.mk; mk module >/dev/null
+check "other platform: stale copy removed" "$([ -e epubr_zz_stamptest.so ] || echo gone)" gone
+cleanz
+sleep 1; touch modules_src/common/urlenc.h; out=$(mk module)
+check "shared header: its users rebuild" "$(built search_google.cpp)" 1
+check "shared header: others do not" "$(built layout_module.cpp)" 0
 [ $fails -eq 0 ] && echo "  make target tests passed"
 exit $fails

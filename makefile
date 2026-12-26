@@ -257,14 +257,40 @@ HOST_CPP := $(sort $(HOST_CPP) $(STATIC_OWN_CPP) $(filter-out $(MODSRC)/common/m
 HOST_C := $(sort $(HOST_C) $(filter %.c,$(STATIC_SHARE)) $(foreach m,$(OS_MODS),$(mod_$(m)_C)))
 endif
 
+# ---- configuration stamps: a file holding the settings something was built with. It is rewritten only when they differ,
+# so whatever depends on it is rebuilt exactly then (a flag, MOD_LIBS or MOD_SHARE changed; a comment in module.mk did not).
+ifeq ($(filter 4.2% 4.3% 4.4% 5.%,$(MAKE_VERSION)),)
+$(error GNU make 4.2 or newer is required, this is $(MAKE_VERSION))
+endif
+# FORCE is the first rule in this file, so say what a bare "make" builds
+.DEFAULT_GOAL := all
+.PHONY: FORCE
+FORCE:
+same = $(and $(findstring [$(1)],[$(2)]),$(findstring [$(2)],[$(1)]))
+# in a recipe: $(call write_stamp,text)
+# never under make -n or -q: a dry run must not record settings that nothing was built with
+dry_run = $(findstring n,$(filter-out --%,$(firstword -$(MAKEFLAGS))))$(findstring q,$(filter-out --%,$(firstword -$(MAKEFLAGS))))
+# (strip: make 4.3 can leave the final newline on what $(file <) reads, GNU bug 58497)
+write_stamp = $(if $(dry_run)$(call same,$(strip $(if $(wildcard $@),$(file <$@))),$(strip $(1))),,$(file >$@,$(1)))
+# $(1) = object folder, $(2) = the extra flags its objects get
+define COMPILE_STAMP
+$(1)/.compile: FORCE | $(1)
+	@$$(call write_stamp,$$(CC) $$(CXX) $$(CFLAGS) $$(CXXFLAGS) $(2) $$(INCLUDES))
+endef
+# $(1) = stamp file, $(2) = its folder, $(3) = names of the variables that describe the link
+define LINK_STAMP
+$(1): FORCE | $(2)
+	@$$(call write_stamp,$$(CXX) $(foreach v,$(3),$$($(v))))
+endef
+
 # A rule for one object. $(1) object folder, $(2) source, $(3) extra flags.
 define CXX_OBJ
-$(1)/$(basename $(notdir $(2))).o: $(2) | $(1)
+$(1)/$(basename $(notdir $(2))).o: $(2) $(1)/.compile | $(1)
 	@$$(info Compiling C++ $$< ...)
 	$$(CXX) $$(CXXFLAGS) $(3) $$(INCLUDES) -c "$$<" -o "$$@"
 endef
 define C_OBJ
-$(1)/$(basename $(notdir $(2))).o: $(2) | $(1)
+$(1)/$(basename $(notdir $(2))).o: $(2) $(1)/.compile | $(1)
 	@$$(info Compiling C $$< ...)
 	$$(CC) $$(CFLAGS) $(3) $$(INCLUDES) -c "$$<" -o "$$@"
 endef
@@ -421,7 +447,7 @@ sqlite:
 # Linked inside the object folder (one per mode and link kind), then copied next to the sources, so switching between
 # a normal build and STATIC_MODULES=1 always puts the right program in place.
 EXE_BUILT := $(OBJ_DIR)/$(TARGET)
-$(EXE_BUILT): $(HOST_OBJS) $(if $(STATIC_MODULES),$(LEX_LIB) $(SQL_LIB))
+$(EXE_BUILT): $(HOST_OBJS) $(OBJ_DIR)/.link $(if $(STATIC_MODULES),$(LEX_LIB) $(SQL_LIB))
 	@$(info )
 	@$(info Linking...)
 	$(CXX) $(HOST_OBJS) $(HOST_LIBS) -o "$@"
@@ -434,9 +460,12 @@ else
 	@cp -f "$(EXE_BUILT)" "$(TARGET)"
 endif
 
+$(eval $(call COMPILE_STAMP,$(OBJ_DIR),))
+$(eval $(call LINK_STAMP,$(OBJ_DIR)/.link,$(OBJ_DIR),HOST_OBJS HOST_LIBS))
+
 # One rule per source file (so two folders may hold a file of the same name without any search-path guessing).
 $(foreach f,$(filter-out $(STATIC_OWN_CPP),$(HOST_CPP)),$(eval $(call CXX_OBJ,$(OBJ_DIR),$(f),)))
-$(foreach f,$(HOST_C),$(eval $(call C_OBJ,$(OBJ_DIR),$(f),)))
+$(foreach f,$(HOST_C),$(eval $(call C_OBJ,$(OBJ_DIR),$(f),$(if $(filter $(MODSRC)/%,$(f)),-I"$(CURDIR)/$(patsubst %/,%,$(dir $(f)))"))))
 # In a single-executable build the modules' own sources get EPUBR_STATIC_MODULE: their entry points register themselves.
 $(foreach f,$(STATIC_OWN_CPP),$(eval $(call CXX_OBJ,$(OBJ_DIR),$(f),-DEPUBR_STATIC_MODULE -I"$(CURDIR)/$(patsubst %/,%,$(dir $(f)))")))
 
@@ -473,10 +502,12 @@ M_$(1)_LIBFLAGS := $$(foreach l,$$(mod_$(1)_LIBS),$$(if $$(filter lexbor,$$(l)),
 M_$(1)_LIBDEPS := $$(if $$(filter lexbor,$$(mod_$(1)_LIBS)),$$(LEX_LIB)) $$(if $$(filter sqlite,$$(mod_$(1)_LIBS)),$$(SQL_LIB))
 $$(M_$(1)_DIR):
 	@$$(call MKDIR_FN,$$(M_$(1)_DIR))
+$$(eval $$(call COMPILE_STAMP,$$(M_$(1)_DIR),$$$$(MOD_FLAGS) $$$$(PIC) $$$$(M_$(1)_INC)))
+$$(eval $$(call LINK_STAMP,$$(M_$(1)_DIR)/.link,$$(M_$(1)_DIR),M_$(1)_OBJS LIBDIRS M_$(1)_LIBFLAGS))
 $$(foreach f,$$(mod_$(1)_CPP),$$(eval $$(call CXX_OBJ,$$(M_$(1)_DIR),$$(f),$$(MOD_FLAGS) $$(M_$(1)_INC))))
 $$(foreach f,$$(M_$(1)_SHARE_CPP),$$(eval $$(call CXX_OBJ,$$(M_$(1)_DIR),$$(f),$$(MOD_FLAGS))))
-$$(foreach f,$$(mod_$(1)_C) $$(M_$(1)_SHARE_C),$$(eval $$(call C_OBJ,$$(M_$(1)_DIR),$$(f),$$(PIC) -fvisibility=hidden)))
-$(MODS_BUILT_DIR)/epubr_$(1)$(MODEXT): $$(M_$(1)_OBJS) $$(M_$(1)_LIBDEPS) | $(MODS_BUILT_DIR)
+$$(foreach f,$$(mod_$(1)_C) $$(M_$(1)_SHARE_C),$$(eval $$(call C_OBJ,$$(M_$(1)_DIR),$$(f),$$(PIC) -fvisibility=hidden $$(M_$(1)_INC))))
+$(MODS_BUILT_DIR)/epubr_$(1)$(MODEXT): $$(M_$(1)_OBJS) $$(M_$(1)_LIBDEPS) $$(M_$(1)_DIR)/.link | $(MODS_BUILT_DIR)
 	@$$(info Linking module $(1) ...)
 	$$(CXX) -shared $(if $(filter Windows,$(PLATFORM)),-static,-static-libstdc++ -static-libgcc) $$(M_$(1)_OBJS) $$(LIBDIRS) $$(M_$(1)_LIBFLAGS) -o "$$@"
 -include $$(wildcard $$(M_$(1)_DIR)/*.d)
@@ -499,9 +530,10 @@ TOOL_SRC := tools/write_manifest.cpp src/modules/modpolicy.cpp src/core/hash.cpp
 $(TOOL_DIR):
 	@$(call MKDIR_FN,$(TOOL_DIR))
 $(foreach f,$(TOOL_SRC),$(eval $(call CXX_OBJ,$(TOOL_DIR),$(f),)))
+$(eval $(call COMPILE_STAMP,$(TOOL_DIR),))
 $(MANIFEST_TOOL): $(addprefix $(TOOL_DIR)/,$(notdir $(TOOL_SRC:.cpp=.o))) | $(TOOL_DIR)
 	@$(info Linking manifest tool ...)
-	$(CXX) $^ $(if $(filter Windows,$(PLATFORM)),-static) -o "$@"
+	$(CXX) $(filter %.o,$^) $(if $(filter Windows,$(PLATFORM)),-static) -o "$@"
 -include $(wildcard $(TOOL_DIR)/*.d)
 
 # $(1) = write | update, $(2) = folder, $(3) = module names
@@ -541,13 +573,24 @@ else
 	$(if $(call opt_of,$(SEL)),@cp -f $(call libs,$(call opt_of,$(SEL))) "$(MOD_DIR)/")
 endif
 
+# copies that no longer belong where they are (MOD_CORE or MOD_OS changed)
+STALE := $(foreach m,$(call core_of,$(SEL)),$(MOD_DIR)/epubr_$(m)$(MODEXT)) $(foreach m,$(call opt_of,$(SEL)),epubr_$(m)$(MODEXT))
+STALE += $(if $(ONE),,$(foreach m,$(filter-out $(OS_MODS),$(ALL_MODS)),epubr_$(m)$(MODEXT) $(MOD_DIR)/epubr_$(m)$(MODEXT)))
+STALE := $(wildcard $(STALE))
+
 module: module-stage $(MANIFEST_TOOL)
+ifeq ($(PLATFORM),Windows)
+	$(foreach f,$(STALE),@del /q "$(subst /,\,$(f))"$(newline))
+else
+	$(if $(strip $(STALE)),@rm -f $(STALE))
+endif
 ifeq ($(STATIC_MODULES),)
 ifeq ($(ONE),)
 	$(call manifest,write,.,$(CORE_MODS))
 	$(call manifest,write,$(MOD_DIR),$(call opt_of,$(OS_MODS)))
 else
-	$(call manifest,update,$(if $(call core_of,$(ONE)),.,$(MOD_DIR)),$(ONE))
+	$(call manifest,update,.,$(ONE))
+	$(call manifest,update,$(MOD_DIR),$(ONE))
 endif
 else
 	$(error make module builds separate libraries; leave out STATIC_MODULES)
