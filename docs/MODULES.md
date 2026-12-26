@@ -245,3 +245,9 @@ GNU make 4.2 or newer is needed.
 | `MOD_LIBS` | `lexbor`, `sqlite`, linker flags, or library files | none |
 
 A wrong value, a missing file or an unknown `MOD_` name stops the build with a message naming the module.
+
+## Build output
+
+Each step prints one line tagged `[APP]`, `[MODULE]`, `[LIB]`, `[TOOL]`, `[LINK]` or `[DONE]`. `make V=1` also prints the
+full compiler and linker commands, and `make -s` prints only warnings and errors. Builds run in parallel by default;
+`make JOBS=1` gives output in a fixed order, which helps when reading an error.

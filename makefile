@@ -112,6 +112,12 @@ ifeq ($(PLATFORM),Windows)
 else
     JOBS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null)
 endif
+# an on-request library named together with other goals: both would rewrite the same manifest at once
+ifneq ($(filter epubr_% modules/epubr_%,$(MAKECMDGOALS)),)
+    ifneq ($(words $(MAKECMDGOALS)),1)
+.NOTPARALLEL:
+    endif
+endif
 # only the outermost make: the ones it starts share its job slots
 ifeq ($(MAKELEVEL),0)
     ifeq ($(filter -j%,$(MAKEFLAGS)),)
@@ -275,6 +281,14 @@ HOST_CPP := $(sort $(HOST_CPP) $(STATIC_OWN_CPP) $(filter-out $(MODSRC)/common/m
 HOST_C := $(sort $(HOST_C) $(filter %.c,$(STATIC_SHARE)) $(foreach m,$(OS_MODS),$(mod_$(m)_C)))
 endif
 
+# ---- build output: one tagged line per step. V=1 also shows the full commands; -s prints only warnings and errors.
+Q := $(if $(filter 1,$(V)),,@)
+silent = $(findstring s,$(filter-out --%,$(firstword -$(MAKEFLAGS))))
+say = $(if $(silent),,$(info [$(1)] $(2)))
+# the tag (and module name) for an object folder
+tag_of = $(if $(filter m_%,$(notdir $(1))),MODULE,$(if $(filter tool,$(notdir $(1))),TOOL,APP))
+who_of = $(if $(filter m_%,$(notdir $(1))), ($(patsubst m_%,%,$(notdir $(1)))))
+
 # ---- configuration stamps: a file holding the settings something was built with. It is rewritten only when they differ,
 # so whatever depends on it is rebuilt exactly then (a flag, MOD_LIBS or MOD_SHARE changed; a comment in module.mk did not).
 ifeq ($(filter 4.2% 4.3% 4.4% 5.%,$(MAKE_VERSION)),)
@@ -304,13 +318,13 @@ endef
 # A rule for one object. $(1) object folder, $(2) source, $(3) extra flags.
 define CXX_OBJ
 $(1)/$(basename $(notdir $(2))).o: $(2) $(1)/.compile | $(1)
-	@$$(info Compiling C++ $$< ...)
-	$$(CXX) $$(CXXFLAGS) $(3) $$(INCLUDES) -c "$$<" -o "$$@"
+	@$$(call say,$(call tag_of,$(1)),Compiling C++ $$<$(call who_of,$(1)))
+	$$(Q)$$(CXX) $$(CXXFLAGS) $(3) $$(INCLUDES) -c "$$<" -o "$$@"
 endef
 define C_OBJ
 $(1)/$(basename $(notdir $(2))).o: $(2) $(1)/.compile | $(1)
-	@$$(info Compiling C $$< ...)
-	$$(CC) $$(CFLAGS) $(3) $$(INCLUDES) -c "$$<" -o "$$@"
+	@$$(call say,$(call tag_of,$(1)),Compiling C $$<$(call who_of,$(1)))
+	$$(Q)$$(CC) $$(CFLAGS) $(3) $$(INCLUDES) -c "$$<" -o "$$@"
 endef
 # the same file name twice in one object folder would silently clash
 check_unique = $(if $(filter-out $(words $(sort $(notdir $(1)))),$(words $(notdir $(1)))),$(error Two source files have the same name in one build: $(1)))
@@ -344,6 +358,7 @@ endif
 all: build
 
 build: build-info exe-copy $(if $(STATIC_MODULES),,mods-copy)
+	@$(call say,DONE,$(TARGET)$(if $(STATIC_MODULES),, and its modules) up to date ($(MODE)))
 
 mods: module
 
@@ -376,16 +391,16 @@ print-modules:
 	@$(info $(MODS))
 
 build-info:
-	@$(info )
-	@$(info ============================)
-	@$(info Build Mode: $(MODE)$(if $(STATIC_MODULES), (single executable, modules built in), (program + modules folder)))
-	@$(info Platform: $(PLATFORM))
-	@$(info C Standard: $(C_STD))
-	@$(info C++ Standard: $(CXX_STD))
-	@$(info Warning Flags: $(WARNING_FLAGS))
-	@$(info Object Dir: $(OBJ_DIR))
-	@$(info Jobs: $(JOBS) (default; -j or JOBS= changes it))
-	@$(info ============================)
+	@$(if $(silent),,$(info ))
+	@$(if $(silent),,$(info ============================))
+	@$(if $(silent),,$(info Build Mode: $(MODE)$(if $(STATIC_MODULES), (single executable, modules built in), (program + modules folder))))
+	@$(if $(silent),,$(info Platform: $(PLATFORM)))
+	@$(if $(silent),,$(info C Standard: $(C_STD)))
+	@$(if $(silent),,$(info C++ Standard: $(CXX_STD)))
+	@$(if $(silent),,$(info Warning Flags: $(WARNING_FLAGS)))
+	@$(if $(silent),,$(info Object Dir: $(OBJ_DIR)))
+	@$(if $(silent),,$(info Jobs: $(JOBS) (default; -j or JOBS= changes it)))
+	@$(if $(silent),,$(info ============================))
 
 # ========================
 # lexbor (HTML + CSS parser, Apache-2.0, see third_party/lexbor/LICENSE and NOTICE)
@@ -408,7 +423,8 @@ LEX_OBJS := $(foreach s,$(LEX_SRC),$(LEX_OBJ_DIR)/$(subst /,_,$(basename $(s))).
 
 define LEX_RULE
 $(LEX_OBJ_DIR)/$(subst /,_,$(basename $(1))).o: $(LEX_DIR)/$(1) | $(LEX_OBJ_DIR)
-	$$(CC) $$(LEX_CFLAGS) -c "$$<" -o "$$@"
+	@$$(call say,LIB,Compiling C $$<)
+	$$(Q)$$(CC) $$(LEX_CFLAGS) -c "$$<" -o "$$@"
 endef
 $(foreach s,$(LEX_SRC),$(eval $(call LEX_RULE,$(s))))
 
@@ -421,9 +437,9 @@ $(LEX_OBJ_DIR):
 
 # one short ar call per object keeps every command line short (Windows has a tight limit)
 $(LEX_LIB): $(LEX_OBJS)
-	@$(info Archiving $(LEX_LIB) ...)
+	@$(call say,LIB,Archiving $(LEX_LIB))
 	@$(RMLEX_CMD)
-	$(foreach o,$(LEX_OBJS),@$(AR) rcs "$@" "$(o)"$(newline))
+	$(foreach o,$(LEX_OBJS),$(Q)$(AR) rcs "$@" "$(o)"$(newline))
 
 lexbor:
 	@$(RMLEX_CMD)
@@ -440,8 +456,8 @@ SQL_CFLAGS := -O2 -DNDEBUG -w $(PIC) -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EX
     -DSQLITE_OMIT_DEPRECATED=1 -DSQLITE_OMIT_SHARED_CACHE=1 -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_USE_ALLOCA=1 -DSQLITE_LIKE_DOESNT_MATCH_BLOBS=1
 
 $(SQL_OBJ): $(SQL_DIR)/sqlite3.c $(SQL_DIR)/sqlite3.h | $(SQL_OBJ_DIR)
-	$(info Compiling SQLite (once, about half a minute) ...)
-	$(CC) $(SQL_CFLAGS) -c "$<" -o "$@"
+	@$(call say,LIB,Compiling SQLite (once; about half a minute))
+	$(Q)$(CC) $(SQL_CFLAGS) -c "$<" -o "$@"
 
 ifeq ($(PLATFORM),Windows)
 RMSQL_CMD = if exist "lib\$(PLATFORM)\libsqlite3$(LIBSUF).a" del /q "lib\$(PLATFORM)\libsqlite3$(LIBSUF).a"
@@ -453,7 +469,8 @@ $(SQL_OBJ_DIR):
 
 $(SQL_LIB): $(SQL_OBJ)
 	@$(RMSQL_CMD)
-	@$(AR) rcs "$@" "$(SQL_OBJ)"
+	@$(call say,LIB,Archiving $@)
+	$(Q)$(AR) rcs "$@" "$(SQL_OBJ)"
 
 sqlite:
 	@$(RMSQL_CMD)
@@ -466,9 +483,8 @@ sqlite:
 # a normal build and STATIC_MODULES=1 always puts the right program in place.
 EXE_BUILT := $(OBJ_DIR)/$(TARGET)
 $(EXE_BUILT): $(HOST_OBJS) $(OBJ_DIR)/.link $(if $(STATIC_MODULES),$(LEX_LIB) $(SQL_LIB))
-	@$(info )
-	@$(info Linking...)
-	$(CXX) $(HOST_OBJS) $(HOST_LIBS) -o "$@"
+	@$(call say,LINK,Linking $(TARGET))
+	$(Q)$(CXX) $(HOST_OBJS) $(HOST_LIBS) -o "$@"
 
 .PHONY: exe-copy
 exe-copy: $(EXE_BUILT)
@@ -489,8 +505,8 @@ $(foreach f,$(STATIC_OWN_CPP),$(eval $(call CXX_OBJ,$(OBJ_DIR),$(f),-DEPUBR_STAT
 
 ifeq ($(PLATFORM),Windows)
 $(RESOURCE_OBJECT): assets/epubr_icon.rc assets/epubr.ico | $(OBJ_DIR)
-	@$(info Embedding application icon...)
-	$(WINDRES) -i assets/epubr_icon.rc -o "$@"
+	@$(call say,APP,Embedding the application icon)
+	$(Q)$(WINDRES) -i assets/epubr_icon.rc -o "$@"
 endif
 
 $(OBJ_DIR):
@@ -526,8 +542,8 @@ $$(foreach f,$$(mod_$(1)_CPP),$$(eval $$(call CXX_OBJ,$$(M_$(1)_DIR),$$(f),$$(MO
 $$(foreach f,$$(M_$(1)_SHARE_CPP),$$(eval $$(call CXX_OBJ,$$(M_$(1)_DIR),$$(f),$$(MOD_FLAGS))))
 $$(foreach f,$$(mod_$(1)_C) $$(M_$(1)_SHARE_C),$$(eval $$(call C_OBJ,$$(M_$(1)_DIR),$$(f),$$(PIC) -fvisibility=hidden $$(M_$(1)_INC))))
 $(MODS_BUILT_DIR)/epubr_$(1)$(MODEXT): $$(M_$(1)_OBJS) $$(M_$(1)_LIBDEPS) $$(M_$(1)_DIR)/.link | $(MODS_BUILT_DIR)
-	@$$(info Linking module $(1) ...)
-	$$(CXX) -shared $(if $(filter Windows,$(PLATFORM)),-static,-static-libstdc++ -static-libgcc) $$(M_$(1)_OBJS) $$(LIBDIRS) $$(M_$(1)_LIBFLAGS) -o "$$@"
+	@$$(call say,LINK,Linking module $(1))
+	$$(Q)$$(CXX) -shared $(if $(filter Windows,$(PLATFORM)),-static,-static-libstdc++ -static-libgcc) $$(M_$(1)_OBJS) $$(LIBDIRS) $$(M_$(1)_LIBFLAGS) -o "$$@"
 -include $$(wildcard $$(M_$(1)_DIR)/*.d)
 endef
 ifeq ($(STATIC_MODULES),)
@@ -550,8 +566,8 @@ $(TOOL_DIR):
 $(foreach f,$(TOOL_SRC),$(eval $(call CXX_OBJ,$(TOOL_DIR),$(f),)))
 $(eval $(call COMPILE_STAMP,$(TOOL_DIR),))
 $(MANIFEST_TOOL): $(addprefix $(TOOL_DIR)/,$(notdir $(TOOL_SRC:.cpp=.o))) | $(TOOL_DIR)
-	@$(info Linking manifest tool ...)
-	$(CXX) $(filter %.o,$^) $(if $(filter Windows,$(PLATFORM)),-static) -o "$@"
+	@$(call say,LINK,Linking the manifest tool)
+	$(Q)$(CXX) $(filter %.o,$^) $(if $(filter Windows,$(PLATFORM)),-static) -o "$@"
 -include $(wildcard $(TOOL_DIR)/*.d)
 
 # $(1) = write | update, $(2) = folder, $(3) = module names
@@ -758,6 +774,7 @@ help:
 	@$(info   make STATIC_MODULES=1 - One single executable with the modules built in (tests, debugging))
 	@$(info   make test            - Build the single-executable variant, run all tests (Linux); fails if one fails)
 	@$(info   make info            - Show build configuration)
+	@$(info   make V=1             - Show the full compiler and linker commands (make -s: only warnings and errors))
 	@$(info   make JOBS=n          - Number of parallel jobs (default: one per processor; -j also works))
 	@$(info )
 	@$(info Configurable flags (set to true/false):)

@@ -3,7 +3,7 @@
 P=$1; cd "$P" || exit 1
 fails=0
 check() { if [ "$2" = "$3" ]; then echo "  ok:   $1"; else echo "  FAIL: $1 (got '$2', wanted '$3')"; fails=$((fails+1)); fi; }
-mk() { make -s STATIC_MODULES= "$@" 2>&1; }
+mk() { make --no-print-directory STATIC_MODULES= "$@" 2>&1; }
 stamp() { stat -c %Y.%y "$1" 2>/dev/null; }
 listed() { grep -c " epubr_$2.so\$" "$1/epubr.manifest"; }
 
@@ -69,6 +69,15 @@ check "core: moved next to the program" "$([ -e epubr_zz_stamptest.so ] && [ ! -
 check "core: old entry removed" "$(listed modules zz_stamptest)/$(listed . zz_stamptest)" 0/1
 printf 'MOD_OS := Windows\n' > $Z/module.mk; mk module >/dev/null
 check "other platform: stale copy removed" "$([ -e epubr_zz_stamptest.so ] || echo gone)" gone
+# ---- output modes
+: > $Z/module.mk; one >/dev/null
+touch $Z/b.cpp; sleep 1; touch $Z/b.cpp; out=$(one)
+check "steps are tagged" "$(echo "$out" | grep -cE '^\[(MODULE|LINK)\]')" 2
+check "commands are hidden" "$(echo "$out" | grep -cE '^g(cc|\+\+) ')" 0
+sleep 1; touch $Z/b.cpp; out=$(one V=1); check "V=1 shows the commands" "$(echo "$out" | grep -cE '^g\+\+ ')" 2
+sleep 1; touch $Z/b.cpp; out=$(one -s); check "-s is silent" "$out" ""
+check "an on-request library with other goals is accepted" "$(mk -j4 module epubr_platform_null.so >/dev/null; echo $?)/$(listed . platform_null)/$(listed . store_sqlite)" 0/1/1
+
 # ---- mistakes in module.mk are reported
 bad() { printf '%b\n' "$2" > $Z/module.mk; out=$(mk module-info); check "$1: fails" "$?" 2; check "$1: says why" "$(echo "$out" | grep -c "zz_stamptest/module.mk: .*$3")" 1; }
 bad "misspelt setting" 'MOD_LIB := sqlite' 'unknown setting MOD_LIB'
