@@ -84,6 +84,48 @@ $(error Unsupported platform: $(UNAME_S))
 endif
 
 # ========================
+# Parallel build: all processors by default. "make JOBS=2" or "make -j2" chooses another number, JOBS=1 is serial.
+# ========================
+ifeq ($(PLATFORM),Windows)
+    JOBS ?= $(or $(NUMBER_OF_PROCESSORS),1)
+else
+    JOBS ?= $(or $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null),1)
+endif
+# only in the top make (sub-makes share its job slots), and never over a -j given on the command line
+ifeq ($(MAKELEVEL),0)
+    ifeq ($(filter -j%,$(MAKEFLAGS)),)
+        MAKEFLAGS += -j$(JOBS)
+    endif
+endif
+# "make clean build" and the like must run one goal after the other, or cleaning would race the build
+ifneq ($(filter clean clean-output purge module-clean lexbor sqlite,$(MAKECMDGOALS)),)
+    ifneq ($(words $(MAKECMDGOALS)),1)
+.NOTPARALLEL:
+    endif
+endif
+
+# ========================
+# Parallel build: one job per processor unless -j is given. JOBS=n changes the number (JOBS=1: one at a time).
+# ========================
+ifeq ($(PLATFORM),Windows)
+    JOBS ?= $(NUMBER_OF_PROCESSORS)
+else
+    JOBS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null)
+endif
+# only the outermost make: the ones it starts share its job slots
+ifeq ($(MAKELEVEL),0)
+    ifeq ($(filter -j%,$(MAKEFLAGS)),)
+        MAKEFLAGS += -j$(or $(strip $(JOBS)),1)
+    endif
+endif
+# "make clean build" and the like must run in the order written
+ifneq ($(filter clean clean-output purge module-clean lexbor sqlite,$(MAKECMDGOALS)),)
+    ifneq ($(words $(MAKECMDGOALS)),1)
+.NOTPARALLEL:
+    endif
+endif
+
+# ========================
 # Build mode default
 # ========================
 # The goals decide the mode (there is no second make process): debug and debug-run build in debug mode, test in the
@@ -199,7 +241,7 @@ os_ok = $(if $(mod_$(1)_OS),$(filter $(PLATFORM),$(mod_$(1)_OS)),yes)
 OS_MODS := $(foreach m,$(ALL_MODS),$(if $(call os_ok,$(m)),$(m)))                       # usable on this platform
 MODS := $(foreach m,$(OS_MODS),$(if $(filter yes,$(mod_$(m)_DEFAULT)),$(m)))           # built by default
 
-NO_MODULE_GOALS := print-core clean clean-output purge help info lexbor sqlite
+NO_MODULE_GOALS := print-core module-clean module-info clean clean-output purge help info lexbor sqlite
 ifeq ($(strip $(MODS)),)
 ifneq ($(filter-out $(NO_MODULE_GOALS),$(or $(MAKECMDGOALS),all)),)
 $(error No modules found for $(PLATFORM) in $(MODSRC)/. A module is a folder there that contains .cpp files; see docs/MODULES.md)
@@ -237,6 +279,8 @@ ifeq ($(PLATFORM),Windows)
     HOST_OBJS += $(RESOURCE_OBJECT)
 endif
 
+empty :=
+space := $(empty) $(empty)
 define newline
 
 
@@ -257,7 +301,7 @@ all: build
 
 build: build-info exe-copy $(if $(STATIC_MODULES),,mods-copy)
 
-mods: mods-copy
+mods: module
 
 # debug / release only choose the mode (see "Build mode default" above)
 debug: build
@@ -296,6 +340,7 @@ build-info:
 	@$(info C++ Standard: $(CXX_STD))
 	@$(info Warning Flags: $(WARNING_FLAGS))
 	@$(info Object Dir: $(OBJ_DIR))
+	@$(info Jobs: $(JOBS) (default; -j or JOBS= changes it))
 	@$(info ============================)
 
 # ========================
@@ -447,10 +492,34 @@ CORE_MODS := $(foreach m,$(OS_MODS),$(if $(filter yes,$(mod_$(m)_CORE)),$(m)))
 libs = $(foreach m,$(1),$(MODS_BUILT_DIR)/epubr_$(m)$(MODEXT))
 CORE_BUILT := $(call libs,$(filter $(CORE_MODS),$(MODS)))
 OPT_BUILT := $(call libs,$(filter-out $(CORE_MODS),$(MODS)))
-define WRITE_MANIFESTS
-@"$(CURDIR)/$(TARGET)" --write-module-manifest "." $(foreach m,$(CORE_MODS),epubr_$(m)$(MODEXT))
-@"$(CURDIR)/$(TARGET)" --write-module-manifest "$(MOD_DIR)" $(foreach m,$(filter-out $(CORE_MODS),$(OS_MODS)),epubr_$(m)$(MODEXT))
-endef
+# The manifests are written by a small tool of their own, so module builds never build or relink the program.
+TOOL_DIR := $(OBJ_DIR)/tool
+MANIFEST_TOOL := $(TOOL_DIR)/epubr-manifest$(if $(filter Windows,$(PLATFORM)),.exe)
+TOOL_SRC := tools/write_manifest.cpp src/modules/modpolicy.cpp src/core/hash.cpp
+$(TOOL_DIR):
+	@$(call MKDIR_FN,$(TOOL_DIR))
+$(foreach f,$(TOOL_SRC),$(eval $(call CXX_OBJ,$(TOOL_DIR),$(f),)))
+$(MANIFEST_TOOL): $(addprefix $(TOOL_DIR)/,$(notdir $(TOOL_SRC:.cpp=.o))) | $(TOOL_DIR)
+	@$(info Linking manifest tool ...)
+	$(CXX) $^ $(if $(filter Windows,$(PLATFORM)),-static) -o "$@"
+-include $(wildcard $(TOOL_DIR)/*.d)
+
+# $(1) = write | update, $(2) = folder, $(3) = module names
+manifest = @"$(CURDIR)/$(MANIFEST_TOOL)" $(1) "$(2)" $(foreach m,$(3),epubr_$(m)$(MODEXT))
+core_of = $(filter $(CORE_MODS),$(1))
+opt_of = $(filter-out $(CORE_MODS),$(1))
+
+# ---- MODULE=name narrows "make module" and "make module-clean" to one module; other goals ignore it
+ONE := $(if $(filter module mods module-clean,$(MAKECMDGOALS)),$(strip $(MODULE)))
+ifneq ($(ONE),)
+    ifneq ($(words $(ONE)),1)
+        $(error MODULE takes one module name, got "$(ONE)")
+    endif
+    ifeq ($(filter $(ONE),$(OS_MODS)),)
+        $(error Unknown module "$(ONE)" for $(PLATFORM). Modules: $(OS_MODS))
+    endif
+endif
+SEL := $(or $(ONE),$(MODS))
 
 print-core:
 	@$(info $(filter $(CORE_MODS),$(MODS)))
@@ -458,33 +527,80 @@ print-core:
 $(MOD_DIR):
 	@$(call MKDIR_FN,$(MOD_DIR))
 
-# copy every default library into place (always, so the folders match this build)
-mods-copy: $(MODS_BUILT) exe-copy | $(MOD_DIR)
+# compile and link -> copy into place -> record in the manifests
+.PHONY: module module-build module-stage module-clean module-info
+module-build: $(call libs,$(SEL))
+
+# always copied, so the folders match this build (also after switching between debug and release)
+module-stage: module-build | $(MOD_DIR)
 ifeq ($(PLATFORM),Windows)
-	$(foreach f,$(CORE_BUILT),@copy /y "$(subst /,\,$(f))" "." >nul$(newline))
-	$(foreach f,$(OPT_BUILT),@copy /y "$(subst /,\,$(f))" "$(MOD_DIR)" >nul$(newline))
+	$(foreach f,$(call libs,$(call core_of,$(SEL))),@copy /y "$(subst /,\,$(f))" "." >nul$(newline))
+	$(foreach f,$(call libs,$(call opt_of,$(SEL))),@copy /y "$(subst /,\,$(f))" "$(MOD_DIR)" >nul$(newline))
 else
-	@cp -f $(CORE_BUILT) .
-	$(if $(OPT_BUILT),@cp -f $(OPT_BUILT) "$(MOD_DIR)/")
+	$(if $(call core_of,$(SEL)),@cp -f $(call libs,$(call core_of,$(SEL))) .)
+	$(if $(call opt_of,$(SEL)),@cp -f $(call libs,$(call opt_of,$(SEL))) "$(MOD_DIR)/")
 endif
-	$(WRITE_MANIFESTS)
+
+module: module-stage $(MANIFEST_TOOL)
+ifeq ($(STATIC_MODULES),)
+ifeq ($(ONE),)
+	$(call manifest,write,.,$(CORE_MODS))
+	$(call manifest,write,$(MOD_DIR),$(call opt_of,$(OS_MODS)))
+else
+	$(call manifest,update,$(if $(call core_of,$(ONE)),.,$(MOD_DIR)),$(ONE))
+endif
+else
+	$(error make module builds separate libraries; leave out STATIC_MODULES)
+endif
+
+mods-copy: module
+
+# module objects of every mode and the copied libraries; the program and lexbor/SQLite stay
+MODE_DIRS := $(OBJ_BASE_DIR)/$(PLATFORM)/release $(OBJ_BASE_DIR)/$(PLATFORM)/debug
+CLEAN_MODS := $(or $(ONE),$(ALL_MODS))
+CLEAN_DIRS := $(foreach d,$(MODE_DIRS),$(foreach m,$(CLEAN_MODS),$(d)/m_$(m)))
+CLEAN_FILES := $(foreach m,$(CLEAN_MODS),epubr_$(m)$(MODEXT) $(MOD_DIR)/epubr_$(m)$(MODEXT) $(foreach d,$(MODE_DIRS),$(d)/mods/epubr_$(m)$(MODEXT)))
+module-clean: $(if $(ONE),$(MANIFEST_TOOL))
+ifeq ($(PLATFORM),Windows)
+	$(foreach d,$(CLEAN_DIRS),@if exist "$(subst /,\,$(d))" rmdir /s /q "$(subst /,\,$(d))"$(newline))
+	$(foreach f,$(CLEAN_FILES),@if exist "$(subst /,\,$(f))" del /q "$(subst /,\,$(f))"$(newline))
+else
+	@rm -rf $(CLEAN_DIRS)
+	@rm -f $(CLEAN_FILES)
+endif
+ifneq ($(ONE),)
+	$(if $(wildcard $(if $(call core_of,$(ONE)),.,$(MOD_DIR))),$(call manifest,update,$(if $(call core_of,$(ONE)),.,$(MOD_DIR)),$(ONE)))
+else
+ifeq ($(PLATFORM),Windows)
+	@if exist epubr.manifest del /q epubr.manifest
+	@if exist "$(MOD_DIR)\epubr.manifest" del /q "$(MOD_DIR)\epubr.manifest"
+else
+	@rm -f epubr.manifest "$(MOD_DIR)/epubr.manifest"
+endif
+endif
+
+module-info:
+	@:
+	@$(info Modules in $(MODSRC)/ ($(PLATFORM)):)
+	$(foreach m,$(ALL_MODS),@$(info $(space)  $(m): $(if $(call os_ok,$(m)),,not for this platform; )$(if $(filter yes,$(mod_$(m)_CORE)),core,optional), $(if $(filter yes,$(mod_$(m)_DEFAULT)),built by default,on request), os=$(or $(mod_$(m)_OS),all), libs=$(or $(mod_$(m)_LIBS),none), share=$(or $(mod_$(m)_SHARE),none))$(newline))
+	@$(info )
 
 # a library that is not part of a normal build, on request: make epubr_platform_null.so (core) or modules/epubr_<name>.so
-epubr_%$(MODEXT): $(MODS_BUILT_DIR)/epubr_%$(MODEXT) | exe-copy
+epubr_%$(MODEXT): $(MODS_BUILT_DIR)/epubr_%$(MODEXT) | $(MANIFEST_TOOL)
 ifeq ($(PLATFORM),Windows)
 	@copy /y "$(subst /,\,$<)" "$@" >nul
 else
 	@cp -f "$<" "$@"
 endif
-	$(WRITE_MANIFESTS)
+	$(call manifest,update,.,$*)
 
-$(MOD_DIR)/epubr_%$(MODEXT): $(MODS_BUILT_DIR)/epubr_%$(MODEXT) | $(MOD_DIR) exe-copy
+$(MOD_DIR)/epubr_%$(MODEXT): $(MODS_BUILT_DIR)/epubr_%$(MODEXT) | $(MOD_DIR) $(MANIFEST_TOOL)
 ifeq ($(PLATFORM),Windows)
 	@copy /y "$(subst /,\,$<)" "$(subst /,\,$@)" >nul
 else
 	@cp -f "$<" "$@"
 endif
-	$(WRITE_MANIFESTS)
+	$(call manifest,update,$(MOD_DIR),$*)
 
 # ========================
 # Tests (Linux): the single-executable configuration is built here (nothing stale: ordinary dependency tracking), then
@@ -571,6 +687,9 @@ help:
 	@$(info   make / make release  - Build in release mode (-O2 -DNDEBUG))
 	@$(info   make debug           - Build in debug mode (-Og -g -D_DEBUG))
 	@$(info   make run             - Build and run (release mode))
+	@$(info   make module          - Build only the modules, never the program (MODULE=name: just one; mods is an alias))
+	@$(info   make module-clean    - Remove module objects and libraries (MODULE=name: just one))
+	@$(info   make module-info     - List the discovered modules and their settings)
 	@$(info   make debug-run       - Build and run (debug mode))
 	@$(info   make clean           - Remove this platform's build output and generated test data (not dist/))
 	@$(info   make clean-output    - Remove only OS executable)
@@ -578,6 +697,7 @@ help:
 	@$(info   make STATIC_MODULES=1 - One single executable with the modules built in (tests, debugging))
 	@$(info   make test            - Build the single-executable variant, run all tests (Linux); fails if one fails)
 	@$(info   make info            - Show build configuration)
+	@$(info   make JOBS=n          - Number of parallel jobs (default: one per processor; -j also works))
 	@$(info )
 	@$(info Configurable flags (set to true/false):)
 	@$(info   WALL=$(WALL)         - Enable -Wall warnings)
@@ -586,5 +706,6 @@ help:
 	@$(info   WPEDANTIC=$(WPEDANTIC) - Enable -Wpedantic)
 	@$(info   WSHADOW=$(WSHADOW)   - Enable -Wshadow)
 	@$(info )
+	@$(info Builds use all processors. Fewer: make JOBS=2, or make -j2)
 	@$(info Example: make WERROR=false WEXTRA=true)
 	@$(info )

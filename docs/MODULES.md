@@ -213,3 +213,20 @@ Write `modules_src/platform_<os>/platform_<os>.cpp` implementing `EpubrPlatformA
 what differs: dialogs, opening a link, the settings and font folders, the crash handler) and a `module.mk` with `MOD_OS := <OS>`.
 Nothing else in the program contains operating-system code, except `src/modules/loader.cpp` and `locations.cpp` (finding the
 installation needs the OS before the platform module exists).
+
+## Building modules without the program
+
+| Command | What it does |
+|---|---|
+| `make module` | Compile the default modules, copy them into place and write the manifests |
+| `make module MODULE=search_google` | The same for one module (also one that is only built on request) |
+| `make module-clean` | Remove module objects and libraries (debug and release); `MODULE=name` for one |
+| `make module-info` | List the modules found and their `module.mk` settings |
+| `make mods` | Older name for `make module`. It no longer builds the program. |
+
+None of these compiles or links the program. They respect `MODE=debug` and `-j`. A single-module build changes only that
+module's entry in `epubr.manifest`. `module-clean` only removes files named after folders in `modules_src/`.
+
+Builds run in parallel on all processors by default. `make JOBS=2` or `make -j2` uses fewer (`JOBS=1` is serial). Goals combined with a cleanup, such as `make clean build`, run one after the other.
+
+Builds run one job per processor by default. Use `make JOBS=2` (or `-j2`) for fewer, for example if memory runs short.

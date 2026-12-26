@@ -77,6 +77,23 @@ bool writeManifest(const std::string& dir, const std::vector<std::string>& files
     return replaceFile((fs::u8path(dir) / MANIFEST_NAME).u8string(), text, err);
 }
 
+bool updateManifest(const std::string& dir, const std::vector<std::string>& files, const std::string& version, std::string& err) {
+    Manifest m = loadManifest(dir);
+    if (!m.present || m.version != version) m.files.clear();
+    std::error_code ec;
+    for (auto& f : files) {
+        fs::path p = fs::u8path(dir) / fs::u8path(f);
+        m.files.erase(f);
+        if (!fs::is_regular_file(p, ec)) continue;
+        std::string sha = fileSha256(p.u8string());
+        if (sha.empty()) { err = "cannot read " + p.u8string(); return false; }
+        m.files[f] = sha;
+    }
+    std::string text = std::string(MANIFEST_HEAD) + " 1 " + version + "\n";
+    for (auto& e : m.files) text += e.second + " " + e.first + "\n";
+    return replaceFile((fs::u8path(dir) / MANIFEST_NAME).u8string(), text, err);
+}
+
 Trust classify(const Manifest& m, const std::string& file, const std::string& sha, const std::string& appVersion) {
     if (!m.present) return Trust::External;
     auto it = m.files.find(file);

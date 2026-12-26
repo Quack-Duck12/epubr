@@ -65,6 +65,8 @@ echo "== loader (the shared-library program and modules, built now with make)"
 make -s -C "$P" MODE=release STATIC_MODULES= build >/dev/null
 make -s -C "$P" MODE=release STATIC_MODULES= epubr_platform_null.so >/dev/null
 bash test_loader.sh "$P"
+echo "== module make targets"
+bash test_make.sh "$P"
 if [ -z "$SKIP_RENDER" ]; then
   # Rendering creates a real raylib context inside a virtual X server.
   echo "== rendering"

@@ -19,6 +19,9 @@ struct Manifest {
 Manifest loadManifest(const std::string& dir);
 // Records the named files of dir; names that are not there are left out.
 bool writeManifest(const std::string& dir, const std::vector<std::string>& files, const std::string& version, std::string& err);
+// Records (or, for a file that is gone, forgets) only the named files and keeps the other entries as they are.
+// Entries written by another version are dropped.
+bool updateManifest(const std::string& dir, const std::vector<std::string>& files, const std::string& version, std::string& err);
 std::string fileSha256(const std::string& path);  // hex, "" if the file cannot be read
 
 enum class Trust { Shipped, OtherVersion, Modified, External };
