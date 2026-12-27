@@ -251,3 +251,22 @@ A wrong value, a missing file or an unknown `MOD_` name stops the build with a m
 Each step prints one line tagged `[APP]`, `[MODULE]`, `[LIB]`, `[TOOL]`, `[LINK]` or `[DONE]`. `make V=1` also prints the
 full compiler and linker commands, and `make -s` prints only warnings and errors. Builds run in parallel by default;
 `make JOBS=1` gives output in a fixed order, which helps when reading an error.
+
+## Output folders
+
+Release builds put `epubr`, the core libraries and `modules/` in the project folder. Debug builds (`make debug`, or
+`MODE=debug`) put the same layout in `build/debug/`, so neither overwrites the other.
+
+## Cleaning
+
+| Command | Removes |
+|---|---|
+| `make clean` | objects for this platform and generated test data; the program stays |
+| `make clean-output` | the program, libraries and manifests of the current mode (`MODE=debug` for the debug ones) |
+| `make purge` | everything generated, for all platforms and modes, including `dist/` |
+| `make module-clean` | module objects and libraries (`MODULE=name` for one) |
+
+`lib/<platform>/liblexbor.a`, `libsqlite3.a` and `libraylib.a` are kept in the repository and no target deletes them
+(a build may rewrite the first two).
+
+Only files the build makes are removed. Your own files, such as a module you put in `modules/`, stay.

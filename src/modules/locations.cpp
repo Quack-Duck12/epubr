@@ -92,6 +92,8 @@ std::vector<Dir> resourceDirs(const std::string& name) {
         add(all, e + "/" + name, "local");
         add(all, e + "/assets/" + name, "local");
         add(all, e + "/../assets/" + name, "local");
+        fs::path ep = fs::u8path(e);                     // a debug build in <project>/build/debug
+        if (ep.filename() == "debug" && ep.parent_path().filename() == "build") add(all, e + "/../../assets/" + name, "local");
     }
     std::error_code ec;
     add(all, (fs::current_path(ec) / "assets" / name).u8string(), "local");

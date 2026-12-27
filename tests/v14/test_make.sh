@@ -94,5 +94,15 @@ cleanz
 sleep 1; touch modules_src/common/urlenc.h; out=$(mk module)
 check "shared header: its users rebuild" "$(built search_google.cpp)" 1
 check "shared header: others do not" "$(built layout_module.cpp)" 0
+# ---- debug output is separate from release
+rel=$(stamp epubr); relm=$(stamp modules/epubr_search_google.so)
+mk -j4 debug >/dev/null
+check "debug: program and libraries in build/debug" "$([ -x build/debug/epubr ] && [ -e build/debug/epubr_store_sqlite.so ] && [ -e build/debug/modules/epubr_search_google.so ] && echo yes)" yes
+check "debug: release output untouched" "$(stamp epubr)/$(stamp modules/epubr_search_google.so)" "$rel/$relm"
+info=$(cd /tmp && HOME=$(mktemp -d) "$P/build/debug/epubr" --modules-info 2>&1); check "debug: accepts its own modules" "$?/$(echo "$info" | grep -c approval)" 0/0
+mk module-clean MODULE=search_google >/dev/null
+check "module-clean covers both outputs" "$([ ! -e modules/epubr_search_google.so ] && [ ! -e build/debug/modules/epubr_search_google.so ] && echo yes)" yes
+mk module >/dev/null
+
 [ $fails -eq 0 ] && echo "  make target tests passed"
 exit $fails
