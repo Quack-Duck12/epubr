@@ -270,3 +270,10 @@ Release builds put `epubr`, the core libraries and `modules/` in the project fol
 (a build may rewrite the first two).
 
 Only files the build makes are removed. Your own files, such as a module you put in `modules/`, stay.
+
+## Running the tests
+
+`make test` (or `mingw32-make test`) works on Linux and Windows. It needs Python 3 with Pillow. On Windows it also needs
+Git for Windows, whose Bash runs the scripts, and MinGW-w64 or llvm-mingw on `PATH`; rendering tests open a window
+briefly. Set `SKIP_RENDER=1` to leave those out, or `BASH_EXE` if Git Bash is not found. Linux additionally needs Xvfb and
+libGL for rendering.

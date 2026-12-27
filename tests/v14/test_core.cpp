@@ -17,13 +17,24 @@
 #include "pages.h"
 #include "pathutil.h"
 #include "sqlite3.h"
+#include "testos.h"
+#ifdef _WIN32
+#include <process.h>
+#endif
 
 namespace fs = std::filesystem;
 static int fails = 0, passes = 0;
 #define CHECK(c, msg) do { if (!(c)) { printf("  FAIL: %s\n", msg); ++fails; } else { printf("  ok:   %s\n", msg); ++passes; } } while (0)
 
-static std::string slurp(const std::string& p) { std::ifstream f(p, std::ios::binary); std::stringstream s; s << f.rdbuf(); return s.str(); }
-static void spit(const std::string& p, const std::string& d) { std::ofstream f(p, std::ios::binary); f << d; }
+static std::string slurp(const std::string& p) { std::ifstream f(fs::u8path(p), std::ios::binary); std::stringstream s; s << f.rdbuf(); return s.str(); }
+static void spit(const std::string& p, const std::string& d) { std::ofstream f(fs::u8path(p), std::ios::binary); f << d; }
+// Windows hands back \ where the tests build paths with /
+static std::string fwd(std::string s) {
+#ifdef _WIN32
+    for (auto& c : s) if (c == '\\') c = '/';
+#endif
+    return s;
+}
 static std::string run(const std::string& cmd) { FILE* p = popen(cmd.c_str(), "r"); std::string o; char b[256]; while (p && fgets(b, sizeof b, p)) o += b; if (p) pclose(p); return o; }
 static std::string logText() { return slurp(elog::path()); }
 static bool logHas(const std::string& s) { return logText().find(s) != std::string::npos; }
@@ -55,8 +66,14 @@ static long long scalar(sqlite3* d, const char* sql) {
 
 int main(int argc, char** argv) {
     testInitModules();
+    if (argc > 3 && std::string(argv[1]) == "--args") {   // child process of test [6] (Windows)
+        auto a = pu::commandLineArgs(argc, argv);
+        if (a.size() < 4) return 1;
+        spit(a[3], a[2]);
+        return 0;
+    }
     if (argc > 1 && std::string(argv[1]) == "--crash") {   // child process of test [7]: really crash, with a few steps behind it
-        elog::init(argc > 2 ? argv[2] : "/tmp");
+        elog::init(argc > 2 ? argv[2] : testTmp().c_str());
         elog::installCrashReport();
         elog::info("step one: opening a book");
         elog::crumb("step two: parsing chapter 3");
@@ -64,7 +81,7 @@ int main(int argc, char** argv) {
         *p = 1;
         return 0;
     }
-    std::string T = "/tmp/epubr-v14-test";
+    std::string T = (testTmp() + "/epubr-v14-test");
     fs::remove_all(T); fs::create_directories(T + "/log"); fs::create_directories(T + "/lib/sub");
     elog::init(T + "/log");
     elog::setDebug(true);
@@ -81,9 +98,11 @@ int main(int argc, char** argv) {
         spit(T + "/big.bin", big);
         std::string d, e; long long n = 0;
         bool ok = hashing::sha256File(T + "/big.bin", d, e, &n);
+#ifndef _WIN32   // Windows has no sha256sum; the one-shot comparison below covers the chunked reader
         std::string ref = run("sha256sum " + T + "/big.bin");
         CHECK(ok && n == (long long)big.size(), "multi-chunk file read to its end");
         CHECK(hashing::hex(d) == ref.substr(0, 64), "matches sha256sum on a multi-chunk file");
+#endif
         CHECK(d == hashing::sha256(big), "chunked result equals the one-shot result");
         hashing::FileHasher h; std::string er; h.begin(T + "/big.bin", er);
         int steps = 0; while (h.step(100000)) ++steps;
@@ -298,13 +317,23 @@ int main(int argc, char** argv) {
         Epub ep; std::string er;
         CHECK(ep.load(p.c_str(), er) && ep.spine.size() == 2, "the EPUB opens through its Chinese path");
         std::string ar = pu::absolute(p);
-        CHECK(ar == p, "absolute() keeps the name intact");
+        CHECK(fwd(ar) == p, "absolute() keeps the name intact");
         std::string why;
         auto found = pu::scanEpubs(dir, false, &why);
-        CHECK(found.size() == 1 && found[0] == p, "a folder scan finds it with the exact name");
+        CHECK(found.size() == 1 && fwd(found[0]) == p, "a folder scan finds it with the exact name");
+#ifdef _WIN32   // Windows ignores argv and reads the real command line, so start a child with that argument
+        {
+            std::string out = T + "/args.txt", self = argv[0];
+            auto q = [](const std::string& x) { return L"\"" + fs::u8path(x).wstring() + L"\""; };
+            std::wstring prog = fs::u8path(self).wstring(), a0 = q(self), a1 = q(p), a2 = q(out);
+            intptr_t rc = _wspawnl(_P_WAIT, prog.c_str(), a0.c_str(), L"--args", a1.c_str(), a2.c_str(), nullptr);
+            CHECK(rc == 0 && slurp(out) == p, "command-line arguments keep a UTF-8 path as it is");
+        }
+#else
         char* av[] = {(char*)"epubr", (char*)p.c_str(), nullptr};
         auto args = pu::commandLineArgs(2, av);
         CHECK(args.size() == 2 && args[1] == p, "command-line arguments keep a UTF-8 path as it is");
+#endif
         // a font file with a Chinese name in a font folder: the font index must neither throw nor skip it
         std::string fdir = T + "/fonts \xE5\xAD\x97"; fs::create_directories(pu::toPath(fdir));
         fs::copy_file("../../assets/fonts/ComicRelief-Regular.ttf", pu::toPath(fdir + "/\xE5\xAD\x97\xE4\xBD\x93.ttf"), ec);
@@ -321,11 +350,18 @@ int main(int argc, char** argv) {
     printf("[7] a crash explains itself\n");
     {
         std::string cdir = T + "/crashlog"; fs::create_directories(cdir);
-        std::string self = "/tmp/epubr-v14-core";
+        std::string self = argv[0];
+#ifdef _WIN32
+        for (auto& c : self) if (c == '/') c = '\\';
+        int rc = system(("\"\"" + self + "\" --crash \"" + cdir + "\" 2>nul\"").c_str());
+        const char* kind = "CRASH:";
+#else
         int rc = system((self + " --crash " + cdir + " 2>/dev/null").c_str());
+        const char* kind = "CRASH: signal 11";
+#endif
         CHECK(rc != 0, "the child process really crashed");
         std::string lg = slurp(cdir + "/epubr.log");
-        CHECK(lg.find("CRASH: signal 11") != std::string::npos, "log: the crash and its kind (invalid memory access)");
+        CHECK(lg.find(kind) != std::string::npos, "log: the crash and its kind (invalid memory access)");
         CHECK(lg.find("step one: opening a book") != std::string::npos && lg.find("step two: parsing chapter 3") != std::string::npos, "log: the last steps before the crash");
     }
 

@@ -15,6 +15,7 @@
 #include "layout.h"
 #include "log.h"
 #include "testmods.h"
+#include "testos.h"
 
 static int fails = 0, passes = 0;
 #define CHECK(c, msg) do { if (!(c)) { printf("  FAIL: %s\n", msg); ++fails; } else { printf("  ok:   %s\n", msg); ++passes; } } while (0)
@@ -62,9 +63,9 @@ static unsigned long long frameHash(Fonts& F, const Layout& L) {
 
 int main() {
     testInitModules();
-    std::filesystem::remove_all("/tmp/epubr-v14-render-log");   // a stale log from an earlier run would hide failures
-    std::filesystem::create_directories("/tmp/epubr-v14-render-log");
-    elog::init("/tmp/epubr-v14-render-log");
+    std::filesystem::remove_all((testTmp() + "/epubr-v14-render-log"));   // a stale log from an earlier run would hide failures
+    std::filesystem::create_directories((testTmp() + "/epubr-v14-render-log"));
+    elog::init((testTmp() + "/epubr-v14-render-log"));
     elog::setDebug(true);
     SetTraceLogLevel(LOG_NONE);
     InitWindow(700, 900, "v14");

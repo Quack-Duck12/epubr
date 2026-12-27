@@ -26,3 +26,6 @@ tmp/
 
 # debug build output
 /build/
+
+# the Linux program
+/epubr

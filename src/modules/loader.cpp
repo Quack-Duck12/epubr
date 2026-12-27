@@ -566,6 +566,7 @@ bool loadRest(std::string& fatal, bool interactive) {
 
 void showFatal(const std::string& text) {
     fprintf(stderr, "%s\n", text.c_str());
+    if (getenv("EPUBR_NO_DIALOG")) return;   // automated runs: never wait for someone to close a box
 #ifdef _WIN32
     MessageBoxW(nullptr, fs::u8path(text).wstring().c_str(), L"epubr", MB_OK | MB_ICONERROR);
 #else

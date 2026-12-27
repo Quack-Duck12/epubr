@@ -626,8 +626,8 @@ else
 endif
 ifeq ($(STATIC_MODULES),)
 ifeq ($(ONE),)
-	$(call manifest,write,$(CORE_DIR),$(CORE_MODS))
-	$(call manifest,write,$(MOD_DIR),$(call opt_of,$(OS_MODS)))
+	$(call manifest,update,$(CORE_DIR),$(CORE_MODS))
+	$(call manifest,update,$(MOD_DIR),$(call opt_of,$(OS_MODS)))
 else
 	$(call manifest,update,$(CORE_DIR),$(ONE))
 	$(call manifest,update,$(MOD_DIR),$(ONE))
@@ -686,7 +686,7 @@ endif
 	$(call manifest,update,$(MOD_DIR),$*)
 
 # ========================
-# Tests (Linux): the single-executable configuration is built here (nothing stale: ordinary dependency tracking), then
+# Tests (Linux and Windows): the single-executable configuration is built here (nothing stale: ordinary dependency tracking), then
 # tests/v14/run.sh links the test programs against those objects, runs them, and builds the shared-library program for
 # the loader tests. A failing test makes make fail.
 # ========================
@@ -695,9 +695,14 @@ test: $(HOST_OBJS) $(LEX_LIB) $(SQL_LIB)
 	@$(info )
 	@$(info Running the tests (single executable, modules built in)...)
 	+@EPUBR_OBJ="$(CURDIR)/$(OBJ_DIR)" MODE=$(MODE) bash tests/v14/run.sh
+else ifeq ($(PLATFORM),Windows)
+# Windows: the same scripts, run with Git Bash (tests/v14/run.cmd finds it). Needs Python 3 with Pillow.
+test: $(HOST_OBJS) $(LEX_LIB) $(SQL_LIB)
+	@$(info Running the tests (single executable, modules built in)...)
+	+@set "EPUBR_OBJ=$(CURDIR)/$(OBJ_DIR)"&& set "MODE=$(MODE)"&& set "CC=$(CC)"&& set "CXX=$(CXX)"&& set "EPUBR_MAKE=$(MAKE_COMMAND)"&& call tests\v14\run.cmd
 else
 test:
-	$(error make test runs the Linux test scripts (tests/v14/run.sh); use Linux, WSL or a container)
+	$(error make test is supported on Linux and Windows)
 endif
 
 # ========================

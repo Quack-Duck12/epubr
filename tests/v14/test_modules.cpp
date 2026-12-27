@@ -13,6 +13,7 @@
 #include "modules.h"
 #include "pathutil.h"
 #include "platform.h"
+#include "testos.h"
 
 namespace fs = std::filesystem;
 static int fails = 0;
@@ -24,11 +25,11 @@ static std::string url(const EpubrSearchApi* s, const char* term) {
 
 int main(int argc, char** argv) {
     setenv("EPUBR_PLATFORM", "null", 1);              // no dialogs, no browser, a fixed clock
-    setenv("EPUBR_TEST_CONFIG", "/tmp/epubr-modules-test", 1);
+    setenv("EPUBR_TEST_CONFIG", (testTmp() + "/epubr-modules-test").c_str(), 1);
     std::string fx = argc > 1 ? argv[1] : "tests/v14/generated/books";
     std::string f;
     if (!modules::loadPlatform(f) || !modules::loadRest(f)) { printf("load failed: %s\n", f.c_str()); return 1; }
-    elog::init("/tmp/epubr-modules-test");
+    elog::init((testTmp() + "/epubr-modules-test"));
 
     printf("[1] descriptors\n");
     CHECK(modules::list().size() >= 6);
@@ -51,7 +52,7 @@ int main(int argc, char** argv) {
     CHECK(plat::api()->open_url("https://example.org/", err, sizeof err) == 1);
     CHECK(pu::key("/a/b") == "/a/b");
     CHECK(pu::validUtf8("caf\xC3\xA9") && !pu::validUtf8("caf\xE9"));
-    CHECK(plat::configDir() == "/tmp/epubr-modules-test");
+    CHECK(plat::configDir() == (testTmp() + "/epubr-modules-test"));
     CHECK(plat::localTm(0).tm_hour == 12);
 
     printf("[3] search modules\n");
@@ -79,7 +80,7 @@ int main(int argc, char** argv) {
 
     printf("[4] store\n");
     {
-        std::string dbp = "/tmp/epubr-modules-test/lib.db", e;
+        std::string dbp = (testTmp() + "/epubr-modules-test/lib.db"), e;
         fs::remove(dbp);
         CHECK(db::open(dbp, e));
         CHECK(db::isOpen() && db::path() == dbp);
@@ -146,7 +147,7 @@ int main(int argc, char** argv) {
         CHECK(!ep.loadChapter(999, env, ch, e));
         Epub bad;
         CHECK(!bad.load((fx + "/does-not-exist.epub").c_str(), e) && !e.empty());
-        CHECK(!bad.load("/tmp/readme.txt", e));          // no format module for this extension
+        CHECK(!bad.load((testTmp() + "/readme.txt").c_str(), e));          // no format module for this extension
     }
 
     printf("[6] layout module\n");
@@ -183,12 +184,15 @@ int main(int argc, char** argv) {
 
     printf("[7] where files are looked for (the program's folder first, then per-user, then system)\n");
     {
-        std::string base = "/tmp/epubr-loc-test";
+        std::string base = (testTmp() + "/epubr-loc-test");
         fs::remove_all(base);
         fs::create_directories(base + "/ovr/themes");
         fs::create_directories(base + "/xdg/epubr/themes");
         setenv("EPUBR_RESOURCE_DIR", (base + "/ovr").c_str(), 1);
         setenv("XDG_DATA_HOME", (base + "/xdg").c_str(), 1);
+#ifdef _WIN32
+        setenv("LOCALAPPDATA", (base + "/xdg").c_str(), 1);        // where Windows keeps per-user data
+#endif
         auto d = loc::resourceDirs("themes");
         CHECK(d.size() >= 2);
         if (d.size() >= 2) {
